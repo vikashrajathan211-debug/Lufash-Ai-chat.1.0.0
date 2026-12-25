@@ -49,6 +49,8 @@ jobs:
           sdkmanager "platform-tools"
           sdkmanager "build-tools;35.0.0"
 
+          sdkmanager "cmdline-tools;latest" 
+
       - name: Verify Android Project
         run: |
           if [ ! -f "gradlew" ]; then
