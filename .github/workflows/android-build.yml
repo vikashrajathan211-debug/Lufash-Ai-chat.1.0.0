@@ -75,7 +75,7 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
             
-                cp ~/.android/debug.keystore app/.
+             cp ~/.android/debug.keystore/.
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
