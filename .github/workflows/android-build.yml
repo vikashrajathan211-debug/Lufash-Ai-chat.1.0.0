@@ -22,6 +22,7 @@ jobs:
 
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       JAVA_TOOL_OPTIONS: -Xmx4g -Dfile.encoding=UTF-8
 
     steps:
@@ -74,6 +75,14 @@ jobs:
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
+          cp ~/.android/debug.keystore ./debug.keystore
+          if [ -d "app" ]; then
+            cp ~/.android/debug.keystore ./app/debug.keystore
+          fi
+          if [ -d "android/app" ]; then
+            cp ~/.android/debug.keystore ./android/app/debug.keystore
+          fi
+          ls -la ~/.android/debug.keystore ./debug.keystore
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
