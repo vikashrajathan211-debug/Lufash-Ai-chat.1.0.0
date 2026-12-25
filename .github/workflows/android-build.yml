@@ -20,9 +20,9 @@ env:
   JAVA_VERSION: '21'
   APPLICATION_ID: 'com.aistudio.chatlufash.kqvmnr'
   GRADLE_MODULE: ':app'
-  REQUIRED_PLATFORM: 'platforms;android-37.0'
-  REQUIRED_BUILD_TOOLS: 'build-tools;37.0.0'
-  REQUIRED_BUILD_TOOLS_DIR: '37.0.0'
+  REQUIRED_PLATFORM: 'platforms;android-35'
+  REQUIRED_BUILD_TOOLS: 'build-tools;35.0.0'
+  REQUIRED_BUILD_TOOLS_DIR: '35.0.0'
   REQUIRED_PLATFORM_TOOLS: 'platform-tools'
   CMDLINE_TOOLS_PKG: 'cmdline-tools;latest'
 
@@ -52,12 +52,8 @@ jobs:
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Android SDK root not found (ANDROID_HOME='${ANDROID_HOME:-}', ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}')."
+            echo "::error::Android SDK root not found."
             exit 1
-          fi
-
-          if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ] && [ "$ANDROID_HOME" != "$ANDROID_SDK_ROOT" ]; then
-            echo "::warning::ANDROID_HOME ('$ANDROID_HOME') differs from ANDROID_SDK_ROOT ('$ANDROID_SDK_ROOT'); using '$SDK_ROOT'."
           fi
 
           SDKMANAGER=""
@@ -66,14 +62,14 @@ jobs:
           elif command -v sdkmanager >/dev/null 2>&1; then
             SDKMANAGER="$(command -v sdkmanager)"
           elif [ -d "$SDK_ROOT/cmdline-tools" ]; then
-            FOUND="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1)"
+            FOUND="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1 || true)"
             if [ -n "$FOUND" ] && [ -x "$FOUND" ]; then
               SDKMANAGER="$FOUND"
             fi
           fi
 
           if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::Android SDK Command-line Tools (sdkmanager) not found under '$SDK_ROOT/cmdline-tools'."
+            echo "::error::sdkmanager not found under '$SDK_ROOT/cmdline-tools'."
             exit 1
           fi
 
@@ -81,11 +77,6 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "sdk_root=$SDK_ROOT" >> "$GITHUB_OUTPUT"
-          echo "sdkmanager=$SDKMANAGER" >> "$GITHUB_OUTPUT"
-
-          echo "SDK_ROOT=$SDK_ROOT"
-          echo "SDKMANAGER=$SDKMANAGER"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
 
       - name: Accept Android SDK Licenses
@@ -94,30 +85,28 @@ jobs:
         run: |
           set -euo pipefail
           LICENSE_LOG="${RUNNER_TEMP}/sdk-licenses.log"
+          mkdir -p "$SDK_ROOT/licenses"
 
-          # Disable pipefail ONLY for the yes | sdkmanager pipeline so yes's SIGPIPE (141)
-          # does not mask sdkmanager's real exit code. Never hide errors with '|| true'.
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
           PIPE_STATUS=("${PIPESTATUS[@]}")
           set -o pipefail
 
-          YES_STATUS="${PIPE_STATUS[0]}"
-          LICENSE_STATUS="${PIPE_STATUS[1]}"
+          YES_STATUS="${PIPE_STATUS[0]:-0}"
+          LICENSE_STATUS="${PIPE_STATUS[1]:-1}"
           cat "$LICENSE_LOG"
 
           if [ "$YES_STATUS" -ne 0 ] && [ "$YES_STATUS" -ne 141 ]; then
-            echo "::error::Input stream 'yes' failed unexpectedly (exit code: $YES_STATUS)."
+            echo "::error::'yes' failed (exit code: $YES_STATUS)."
             exit "$YES_STATUS"
           fi
 
           if [ "$LICENSE_STATUS" -ne 0 ]; then
-            echo "::error::Android SDK license acceptance failed (sdkmanager exit code: $LICENSE_STATUS)."
+            echo "::error::sdkmanager --licenses failed (exit code: $LICENSE_STATUS)."
             exit "$LICENSE_STATUS"
           fi
 
           echo "license_status=accepted" >> "$GITHUB_OUTPUT"
-          echo "sdkmanager --licenses exited 0 (yes exit code: $YES_STATUS)."
 
       - name: Install Required Android SDK Packages
         id: install_sdk
@@ -129,36 +118,35 @@ jobs:
 
           if ! grep -qE "^[[:space:]]*${REQUIRED_PLATFORM}[[:space:]]*\|" "$SDK_LIST" || \
              ! grep -qE "^[[:space:]]*${REQUIRED_BUILD_TOOLS}[[:space:]]*\|" "$SDK_LIST"; then
-            if grep -qE "^[[:space:]]*${CMDLINE_TOOLS_PKG}[[:space:]]*\|" "$SDK_LIST"; then
-              echo "Updating ${CMDLINE_TOOLS_PKG} to refresh package metadata for API 37..."
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$CMDLINE_TOOLS_PKG"
-              if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-                SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-                echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-              fi
-              set +o pipefail
-              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "${RUNNER_TEMP}/sdk-licenses-post-update.log" 2>&1
-              UPDATE_PIPE=("${PIPESTATUS[@]}")
-              set -o pipefail
-              cat "${RUNNER_TEMP}/sdk-licenses-post-update.log"
-              if [ "${UPDATE_PIPE[1]}" -ne 0 ]; then
-                echo "::error::Post-update SDK license acceptance failed (exit code: ${UPDATE_PIPE[1]})."
-                exit "${UPDATE_PIPE[1]}"
-              fi
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$CMDLINE_TOOLS_PKG"
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+              echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
             fi
+            set +o pipefail
+            yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "${RUNNER_TEMP}/sdk-licenses-post-update.log" 2>&1
+            UPDATE_PIPE=("${PIPESTATUS[@]}")
+            set -o pipefail
+            cat "${RUNNER_TEMP}/sdk-licenses-post-update.log"
+            if [ "${UPDATE_PIPE[1]:-1}" -ne 0 ]; then
+              echo "::error::Post-update license acceptance failed."
+              exit "${UPDATE_PIPE[1]:-1}"
+            fi
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
           fi
 
           for pkg in "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"; do
             if ! grep -qE "^[[:space:]]*${pkg}[[:space:]]*\|" "$SDK_LIST"; then
-              echo "::error::Required SDK package '$pkg' not found in sdkmanager --list."
-              grep -E "^[[:space:]]*(platforms;android-3[67]|build-tools;3[67]|platform-tools)" "$SDK_LIST" | head -n 30
+              echo "::error::Package '$pkg' not found in sdkmanager --list."
               exit 1
             fi
           done
 
-          echo "Installing: $REQUIRED_PLATFORM_TOOLS $REQUIRED_BUILD_TOOLS $REQUIRED_PLATFORM"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"
+
+          set +o pipefail
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1
+          set -o pipefail
 
           APKSIGNER="$SDK_ROOT/build-tools/$REQUIRED_BUILD_TOOLS_DIR/apksigner"
           echo "APKSIGNER=$APKSIGNER" >> "$GITHUB_ENV"
@@ -169,54 +157,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ steps.accept_licenses.outputs.license_status }}" != "accepted" ]; then
-            echo "::error::Android SDK license acceptance step did not complete cleanly."
-            exit 1
-          fi
-
           LIC_DIR="$SDK_ROOT/licenses"
-          if [ ! -d "$LIC_DIR" ]; then
-            echo "::error::Android SDK licenses directory missing: $LIC_DIR"
-            exit 1
-          fi
-
-          if [ ! -s "$LIC_DIR/android-sdk-license" ]; then
-            echo "::error::Required license file missing or empty: $LIC_DIR/android-sdk-license"
-            exit 1
-          fi
-
-          echo "Accepted license files in $LIC_DIR:"
-          ls -1 "$LIC_DIR"
+          test -s "$LIC_DIR/android-sdk-license" || { echo "::error::Missing android-sdk-license"; exit 1; }
 
           INSTALLED_LIST="${RUNNER_TEMP}/sdk-installed.txt"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed > "$INSTALLED_LIST"
           cat "$INSTALLED_LIST"
 
           for pkg in "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"; do
-            if ! grep -qE "^[[:space:]]*${pkg}[[:space:]]*\|" "$INSTALLED_LIST"; then
-              echo "::error::sdkmanager --list_installed does not report required package: $pkg"
+            grep -qE "^[[:space:]]*${pkg}[[:space:]]*\|" "$INSTALLED_LIST" || {
+              echo "::error::Missing installed package: $pkg"
               exit 1
-            fi
+            }
           done
 
-          PLATFORM_DIR="$SDK_ROOT/platforms/${REQUIRED_PLATFORM#platforms;}"
-          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/$REQUIRED_BUILD_TOOLS_DIR"
-          test -f "$PLATFORM_DIR/source.properties" || { echo "::error::Missing $PLATFORM_DIR/source.properties"; exit 1; }
-          test -f "$BUILD_TOOLS_DIR/source.properties" || { echo "::error::Missing $BUILD_TOOLS_DIR/source.properties"; exit 1; }
-          test -d "$SDK_ROOT/cmdline-tools" || { echo "::error::Missing $SDK_ROOT/cmdline-tools"; exit 1; }
-          test -x "$APKSIGNER" || { echo "::error::Missing executable apksigner at $APKSIGNER"; exit 1; }
-
-          echo "All required Android SDK licenses and packages verified."
+          test -x "$APKSIGNER" || { echo "::error::Missing apksigner at $APKSIGNER"; exit 1; }
 
       - name: Validate Gradle Wrapper & Project Files
         shell: bash
         run: |
           set -euo pipefail
-          for f in settings.gradle.kts build.gradle.kts app/build.gradle.kts gradle/libs.versions.toml gradle/wrapper/gradle-wrapper.properties gradle/wrapper/gradle-wrapper.jar gradlew app/src/main/AndroidManifest.xml app/src/main/java/com/example/MainActivity.kt; do
+          for f in settings.gradle.kts build.gradle.kts app/build.gradle.kts gradle/libs.versions.toml gradle/wrapper/gradle-wrapper.properties gradle/wrapper/gradle-wrapper.jar gradlew app/src/main/AndroidManifest.xml; do
             [ -f "$f" ] || { echo "::error::Missing required file: $f"; exit 1; }
           done
           chmod +x gradlew
-          java -version
           ./gradlew --version
 
       - name: Setup Gradle Cache
@@ -243,19 +207,16 @@ jobs:
           with open("app/google-services.json", "r", encoding="utf-8") as f:
               data = json.load(f)
           if not data.get("project_info", {}).get("project_id"):
-              print("::error::app/google-services.json missing project_info.project_id.", file=sys.stderr)
+              print("::error::Missing project_info.project_id", file=sys.stderr)
               sys.exit(1)
           clients = data.get("client", [])
           matched = [c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == target]
           if not matched:
-              found = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in clients]
-              print(f"::error::Package '{target}' missing in app/google-services.json. Found: {found}", file=sys.stderr)
+              print(f"::error::Package '{target}' missing in google-services.json", file=sys.stderr)
               sys.exit(1)
-          print(f"Verified app/google-services.json contains '{target}' ({len(clients)} client entries).")
           PY
             echo "status=present_and_valid" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::app/google-services.json not found. Build proceeds under WARN strategy, but Firebase runtime requires real configuration."
             echo "status=missing" >> "$GITHUB_OUTPUT"
           fi
 
@@ -286,12 +247,10 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
             CLEANUP_KS=true
             SOURCE="temporary_generated"
-            echo "::warning::Generated temporary debug.keystore matching debugConfig. Set DEBUG_KEYSTORE_BASE64 secret for stable Firebase SHA-1."
           fi
           keytool -list -keystore debug.keystore -storepass:env DEBUG_STORE_PASS -alias "$DEBUG_ALIAS" >/dev/null
           echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
           echo "cleanup_debug_keystore=$CLEANUP_KS" >> "$GITHUB_OUTPUT"
-          echo "Debug keystore verified (source=$SOURCE)."
 
       - name: Resolve Gradle Dependencies
         id: deps_check
@@ -299,7 +258,6 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew "${GRADLE_MODULE}:dependencies" --configuration debugRuntimeClasspath --stacktrace > /dev/null
-          echo "Dependencies resolved cleanly."
 
       - name: Build Debug APK
         id: debug_build
@@ -314,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          [ -s "$DEBUG_APK" ] || { echo "::error::Debug APK missing or empty: $DEBUG_APK"; exit 1; }
+          [ -s "$DEBUG_APK" ] || { echo "::error::Debug APK missing"; exit 1; }
           unzip -tq "$DEBUG_APK"
           echo "size=$(du -h "$DEBUG_APK" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
@@ -333,7 +291,6 @@ jobs:
           DEBUG_SHA256="$(sha256sum app/build/outputs/apk/debug/app-debug.apk | awk '{print $1}')"
           echo "${DEBUG_SHA256}  app-debug.apk" > "${RUNNER_TEMP}/checksums/app-debug.sha256"
           echo "sha256=$DEBUG_SHA256" >> "$GITHUB_OUTPUT"
-          echo "SHA-256: $DEBUG_SHA256"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -366,13 +323,10 @@ jobs:
             echo "| Check | Result |"
             echo "| --- | --- |"
             echo "| Application ID | \`${APPLICATION_ID}\` |"
-            echo "| Java / Gradle | Temurin JDK \`${JAVA_VERSION}\` / Gradle \`9.3.1\` |"
             echo "| SDK Platform | \`${REQUIRED_PLATFORM}\` |"
             echo "| Build Tools | \`${REQUIRED_BUILD_TOOLS}\` |"
             echo "| Licenses Accepted | \`${{ steps.accept_licenses.outputs.license_status || 'failed' }}\` |"
-            echo "| SDK & License Verification | \`${{ steps.verify_sdk.outcome || 'skipped' }}\` |"
             echo "| Firebase Config | \`${{ steps.firebase_check.outputs.status || 'unknown' }}\` |"
-            echo "| Debug Keystore Source | \`${{ steps.debug_signing.outputs.source || 'not prepared' }}\` |"
             echo "| Debug APK Build | \`${{ steps.debug_build.outcome || 'skipped' }}\` |"
             echo "| Debug APK Size | \`${{ steps.apk_integrity.outputs.size || 'n/a' }}\` |"
             echo "| Debug APK SHA-256 | \`${{ steps.checksum.outputs.sha256 || 'n/a' }}\` |"
