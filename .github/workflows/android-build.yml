@@ -30,9 +30,9 @@ jobs:
   build-android:
     name: Build & Verify CHAT LUFASH (Debug APK)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+  timeout-minutes: 45
 
- steps:
+steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
