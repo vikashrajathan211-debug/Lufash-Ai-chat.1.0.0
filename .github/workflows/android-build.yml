@@ -44,7 +44,6 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-       run: yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
       - name: Verify SDK Location & Locate sdkmanager
         id: locate_sdk
@@ -182,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           CREATED_GS=false
-          if [ ! -f "app/google-services.json" ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+          if [ ! -f "app/google-services.json" ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 --decode > app/google-services.json
             CREATED_GS=true
           fi
@@ -221,7 +220,7 @@ jobs:
           CLEANUP_KS=false
           if [ -f "debug.keystore" ]; then
             SOURCE="existing_workspace_file"
-          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+          elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > debug.keystore
             CLEANUP_KS=true
             SOURCE="secret_DEBUG_KEYSTORE_BASE64"
