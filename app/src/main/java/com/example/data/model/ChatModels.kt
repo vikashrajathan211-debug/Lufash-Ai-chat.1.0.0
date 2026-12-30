@@ -156,8 +156,13 @@ data class AppSettings(
     val personalization: String = "",
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val chatHistoryEnabled: Boolean = true,
+    val voiceOutputEnabled: Boolean = true,
     val voiceAutoSpeak: Boolean = true,
-    val speechRate: Float = 1.0f
+    val speechRate: Float = 1.0f,
+    val voicePitch: Float = 1.0f,
+    val preferFemaleVoice: Boolean = true,
+    val useDeviceTts: Boolean = false,
+    val selectedDeviceVoiceName: String = ""
 )
 
 data class GfProfile(

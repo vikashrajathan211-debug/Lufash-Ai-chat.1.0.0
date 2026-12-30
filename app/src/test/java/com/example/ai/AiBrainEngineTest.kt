@@ -981,5 +981,111 @@ class AiBrainEngineTest {
         assertTrue(adultPrompt.contains("sensual conversation"))
         assertTrue(adultPrompt.contains("consenting adults (18+)"))
     }
+
+    // TEST 23: UnknownException wrappers unwrap real root causes instead of showing generic text
+    @Test
+    fun test23_unknownExceptionUnwrapsRealRootCause() {
+        val networkWrap = RuntimeException(
+            "Something unexpected happened.",
+            java.net.UnknownHostException("Unable to resolve host generativelanguage.googleapis.com")
+        )
+        val offlineMapped = FirebaseAIEngine.mapException(networkWrap, "gemini-3.5-flash-lite")
+        assertEquals(AiErrorType.OFFLINE, offlineMapped.type)
+        assertTrue(offlineMapped.message.contains("UnknownHostException"))
+
+        val authWrap = RuntimeException(
+            "Something unexpected happened.",
+            IllegalStateException("Firebase App Check token is invalid.")
+        )
+        val authMapped = FirebaseAIEngine.mapException(authWrap, "gemini-3.5-flash-lite")
+        assertEquals(AiErrorType.APP_CHECK_OR_AUTH, authMapped.type)
+
+        val timeoutWrap = RuntimeException(
+            "Something unexpected happened.",
+            java.net.SocketTimeoutException("Read timed out")
+        )
+        val timeoutMapped = FirebaseAIEngine.mapException(timeoutWrap, "gemini-3.5-flash-lite")
+        assertEquals(AiErrorType.TIMEOUT, timeoutMapped.type)
+
+        val customWrap = RuntimeException(
+            "Something unexpected happened.",
+            IllegalStateException("Unexpected SSE frame format")
+        )
+        val customMapped = FirebaseAIEngine.mapException(customWrap, "gemini-3.5-flash-lite")
+        assertEquals(AiErrorType.UNKNOWN, customMapped.type)
+        assertTrue(customMapped.message.contains("IllegalStateException"))
+        assertTrue(customMapped.message.contains("Unexpected SSE frame format"))
+        assertFalse(customMapped.message.equals("Something unexpected happened.", ignoreCase = true))
+    }
+
+    // TEST 24: isTransientAiFailure inspects full wrapped cause chain
+    @Test
+    fun test24_isTransientAiFailureUnwrapsCauseChain() {
+        val wrappedTimeout = RuntimeException("Something unexpected happened.", java.net.SocketTimeoutException("timed out"))
+        val wrappedAppCheck = RuntimeException("Something unexpected happened.", IllegalStateException("App Check attestation failed (403)"))
+        assertTrue(FirebaseAIEngine.isTransientAiFailure(wrappedTimeout))
+        assertFalse(FirebaseAIEngine.isTransientAiFailure(wrappedAppCheck))
+    }
+
+    // TEST 25: ContextManager enforces strict alternating user/model turns for startChat()
+    @Test
+    fun test25_contextManagerEnforcesStrictTurnAlternation() = runTest {
+        val history = listOf(
+            ChatMessage("m0", "conv_alt", MessageRole.ASSISTANT, "Orphan greeting"),
+            ChatMessage("m1", "conv_alt", MessageRole.USER, "First user msg"),
+            ChatMessage("m2", "conv_alt", MessageRole.USER, "Second user msg after error"),
+            ChatMessage("m3", "conv_alt", MessageRole.ASSISTANT, "Assistant answer"),
+            ChatMessage("m4", "conv_alt", MessageRole.USER, "Trailing unanswered user msg")
+        )
+        val prepared = contextManager.prepareContext(
+            input = EngineContextInput(
+                mode = AiMode.NORMAL,
+                ownerId = "guest_1",
+                conversationId = "conv_alt",
+                historyMessages = history,
+                userPrompt = "Follow up question",
+                attachments = emptyList()
+            ),
+            settings = AppSettings(),
+            activeTool = null,
+            memoryEnabled = false
+        )
+        assertEquals(2, prepared.historyTurns.size)
+        assertTrue(prepared.historyTurns[0].isUser)
+        assertTrue(prepared.historyTurns[0].text.contains("First user msg"))
+        assertTrue(prepared.historyTurns[0].text.contains("Second user msg after error"))
+        assertFalse(prepared.historyTurns[1].isUser)
+        assertEquals("Assistant answer", prepared.historyTurns[1].text)
+    }
+
+    // TEST 26: MemoryManager blocks sensitive info, filters temporary statements, and exports Markdown
+    @Test
+    fun test26_memoryManagerSensitiveFilterAndExportAndCandidateExtraction() = runTest {
+        assertTrue(MemoryManager.containsSensitiveInfo("my password is supersecret"))
+        assertTrue(MemoryManager.containsSensitiveInfo("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc"))
+        assertTrue(MemoryManager.containsSensitiveInfo("use key AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234"))
+        assertFalse(MemoryManager.containsSensitiveInfo("I prefer Kotlin and Jetpack Compose"))
+
+        var threwSensitive = false
+        try {
+            memoryManager.saveApprovedMemory(AiMode.NORMAL, "guest_sec", "Account", "Password", "my password is 123456")
+        } catch (_: IllegalArgumentException) {
+            threwSensitive = true
+        }
+        assertTrue(threwSensitive)
+
+        assertEquals(null, MemoryManager.extractSafeMemoryCandidate("Remember my password is 9999"))
+        assertEquals(null, MemoryManager.extractSafeMemoryCandidate("I am tired right now"))
+        val candidate = MemoryManager.extractSafeMemoryCandidate("Remember that I prefer Hinglish replies")
+        assertTrue(candidate != null)
+        assertTrue(candidate!!.value.contains("Hinglish"))
+
+        val saved = memoryManager.saveApprovedMemory(AiMode.GF, "gf_exp", "Preference", "Language", "Hinglish")
+        val md = MemoryManager.formatExportMarkdown(AiMode.GF, listOf(saved))
+        assertTrue(md.contains("GF Mode Memory Export"))
+        assertTrue(md.contains("never mixed across modes"))
+        assertTrue(md.contains("Hinglish"))
+    }
 }
+
 

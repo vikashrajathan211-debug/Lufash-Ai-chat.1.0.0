@@ -141,11 +141,23 @@ class ContextManager(
             charTotal += clipped.length
         }
 
-        // Ensure history starts with a user turn when possible for clean Gemini alternation
-        val ordered = selectedReversed.asReversed().toMutableList()
-        while (ordered.isNotEmpty() && !ordered.first().isUser) {
-            ordered.removeAt(0)
+        // Merge consecutive same-role turns so Gemini startChat(history) always receives strict alternation
+        val merged = mutableListOf<AiConversationTurn>()
+        for (turn in selectedReversed.asReversed()) {
+            val prev = merged.lastOrNull()
+            if (prev != null && prev.isUser == turn.isUser) {
+                merged[merged.lastIndex] = prev.copy(text = "${prev.text}\n\n${turn.text}".takeLast(maxChars))
+            } else {
+                merged.add(turn)
+            }
         }
-        return ordered
+        // History must start with a user turn and end with a model turn (sendMessageStream appends the new user turn)
+        while (merged.isNotEmpty() && !merged.first().isUser) {
+            merged.removeAt(0)
+        }
+        while (merged.isNotEmpty() && merged.last().isUser) {
+            merged.removeAt(merged.lastIndex)
+        }
+        return merged
     }
 }

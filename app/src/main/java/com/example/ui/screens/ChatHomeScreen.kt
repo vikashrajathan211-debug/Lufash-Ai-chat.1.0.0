@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
@@ -188,7 +189,8 @@ fun ChatHomeScreen(
     streamingStageLabel: String = "Thinking…",
     onPauseVoicePlayback: () -> Unit = {},
     onResumeVoicePlayback: () -> Unit = {},
-    onReplayVoicePlayback: () -> Unit = {}
+    onReplayVoicePlayback: () -> Unit = {},
+    onOpenLiveVoice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -491,6 +493,14 @@ fun ChatHomeScreen(
                                     onDismissRequest = { topMenuExpanded = false },
                                     containerColor = lufashColors.composerBackground
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Live Voice (WebRTC)") },
+                                        leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) },
+                                        onClick = {
+                                            topMenuExpanded = false
+                                            onOpenLiveVoice()
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Share chat") },
                                         leadingIcon = { Icon(Icons.Outlined.Share, null) },

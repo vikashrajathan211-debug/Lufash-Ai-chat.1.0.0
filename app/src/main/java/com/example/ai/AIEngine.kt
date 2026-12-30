@@ -245,7 +245,7 @@ class FirebaseAIEngine(
             } catch (e: AiBrainException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI streaming failed on model=${attempt.modelName}", e)
+                Log.e(TAG, "AI streaming failed on model=${attempt.modelName} rootCause=${formatCauseChain(e)}", e)
                 val canFallback = index < candidates.lastIndex &&
                     accumulated.isEmpty() &&
                     isTransientAiFailure(e)
@@ -326,7 +326,7 @@ class FirebaseAIEngine(
             } catch (e: AiBrainException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "generateText failed on model=$modelName (attempt ${attemptIndex + 1})", e)
+                Log.e(TAG, "generateText failed on model=$modelName (attempt ${attemptIndex + 1}) rootCause=${formatCauseChain(e)}", e)
                 if (attemptIndex < maxAttempts - 1 && isTransientAiFailure(e)) {
                     delay(600L)
                     continue
@@ -378,44 +378,70 @@ class FirebaseAIEngine(
             }
         }
 
+        fun unwrapCauseChain(e: Throwable, maxDepth: Int = 6): List<Throwable> {
+            val chain = mutableListOf<Throwable>()
+            val seen = mutableSetOf<Throwable>()
+            var current: Throwable? = e
+            while (current != null && chain.size < maxDepth && seen.add(current)) {
+                chain.add(current)
+                current = current.cause
+            }
+            return chain
+        }
+
+        fun formatCauseChain(e: Throwable): String {
+            return unwrapCauseChain(e).joinToString(" -> ") { cause ->
+                val cleanMsg = cause.message
+                    .orEmpty()
+                    .replace(Regex("[A-Za-z0-9\\-_]{32,}"), "[redacted]")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(160)
+                if (cleanMsg.isBlank()) cause::class.java.simpleName
+                else "${cause::class.java.simpleName}: $cleanMsg"
+            }
+        }
+
         /**
          * Returns true ONLY for transient server/timeout/quota conditions that warrant
-         * a bounded retry or fallback model. Never returns true for 400/401/403/404,
-         * App Check errors, permission issues, or user cancellation.
+         * a bounded retry or fallback model. Unwraps FirebaseAI UnknownException wrappers
+         * and never returns true for 400/401/403/404, App Check errors, permission issues,
+         * or user cancellation.
          */
         fun isTransientAiFailure(e: Throwable): Boolean {
-            if (e is TimeoutCancellationException || e is RequestTimeoutException || e is SocketTimeoutException) {
+            val chain = unwrapCauseChain(e)
+            if (chain.any { it is TimeoutCancellationException || it is RequestTimeoutException || it is SocketTimeoutException }) {
                 return true
             }
-            if (e is CancellationException) return false
-            if (e is QuotaExceededException) return true
+            if (chain.any { it is CancellationException }) return false
 
-            val lower = e.message.orEmpty().lowercase()
-            val isNonRetryable = "app check" in lower ||
-                "attestation" in lower ||
-                "permission denied" in lower ||
-                "api not enabled" in lower ||
-                "service_disabled" in lower ||
-                "firebasevertexai" in lower ||
-                "400" in lower ||
-                "401" in lower ||
-                "403" in lower ||
-                "404" in lower ||
-                "invalid argument" in lower ||
-                "not supported" in lower ||
-                "unknown model" in lower ||
-                ("not found" in lower && "model" in lower)
+            val combinedLower = chain.joinToString(" | ") { it.message.orEmpty() }.lowercase()
+            val isNonRetryable = "app check" in combinedLower ||
+                "attestation" in combinedLower ||
+                "permission denied" in combinedLower ||
+                "api not enabled" in combinedLower ||
+                "service_disabled" in combinedLower ||
+                "firebasevertexai" in combinedLower ||
+                "400" in combinedLower ||
+                "401" in combinedLower ||
+                "403" in combinedLower ||
+                "404" in combinedLower ||
+                "invalid argument" in combinedLower ||
+                "not supported" in combinedLower ||
+                "unknown model" in combinedLower ||
+                ("not found" in combinedLower && "model" in combinedLower)
             if (isNonRetryable) return false
 
-            return e is ServerException ||
-                "429" in lower ||
-                "503" in lower ||
-                "504" in lower ||
-                "deadline exceeded" in lower ||
-                "overloaded" in lower ||
-                "resource_exhausted" in lower ||
-                "resource exhausted" in lower ||
-                "temporarily unavailable" in lower
+            if (chain.any { it is QuotaExceededException || it is ServerException }) return true
+
+            return "429" in combinedLower ||
+                "503" in combinedLower ||
+                "504" in combinedLower ||
+                "deadline exceeded" in combinedLower ||
+                "overloaded" in combinedLower ||
+                "resource_exhausted" in combinedLower ||
+                "resource exhausted" in combinedLower ||
+                "temporarily unavailable" in combinedLower
         }
 
         fun mapException(
@@ -425,26 +451,34 @@ class FirebaseAIEngine(
         ): AiBrainException {
             if (e is AiBrainException) return e
 
-            val msg = e.message.orEmpty()
-            val lower = msg.lowercase()
+            val chain = unwrapCauseChain(e)
+            val rootCause = chain.lastOrNull() ?: e
+            val combinedMsg = chain.mapNotNull { it.message?.takeIf(String::isNotBlank) }.joinToString(" | ")
+            val lower = combinedMsg.lowercase()
+            val cleanRootDetail = formatCauseChain(rootCause)
+                .take(200)
+                .ifBlank { e::class.java.simpleName }
 
             return when {
-                e is UnknownHostException || e is SocketTimeoutException || e is IOException ||
-                    "unable to resolve host" in lower || "failed to connect" in lower || "network is unreachable" in lower -> {
-                    AiBrainException(
-                        type = AiErrorType.OFFLINE,
-                        message = "Unable to reach the AI service. Please check your internet connection.",
-                        cause = e
-                    )
-                }
-                e is RequestTimeoutException || e is TimeoutCancellationException || "deadline exceeded" in lower || "timed out" in lower -> {
+                chain.any { it is SocketTimeoutException || it is RequestTimeoutException || it is TimeoutCancellationException } ||
+                    "deadline exceeded" in lower || "timed out" in lower -> {
                     AiBrainException(
                         type = AiErrorType.TIMEOUT,
                         message = "The request to $modelName timed out. Please try again.",
                         cause = e
                     )
                 }
-                e is QuotaExceededException || "429" in lower || "quota" in lower || "rate limit" in lower || "resource_exhausted" in lower || "resource exhausted" in lower -> {
+                chain.any { it is UnknownHostException || it is IOException } ||
+                    "unable to resolve host" in lower || "unresolvedaddress" in lower ||
+                    "failed to connect" in lower || "network is unreachable" in lower ||
+                    "ssl" in lower || "connection reset" in lower || "connection abort" in lower -> {
+                    AiBrainException(
+                        type = AiErrorType.OFFLINE,
+                        message = "Unable to reach the AI service ($cleanRootDetail). Please check your internet connection and retry.",
+                        cause = e
+                    )
+                }
+                chain.any { it is QuotaExceededException } || "429" in lower || "quota" in lower || "rate limit" in lower || "resource_exhausted" in lower || "resource exhausted" in lower -> {
                     AiBrainException(
                         type = AiErrorType.RATE_LIMITED,
                         message = "AI service rate limit or quota reached for $modelName. Please wait a moment and try again.",
@@ -454,7 +488,7 @@ class FirebaseAIEngine(
                 "app check" in lower || "403" in lower || "401" in lower || "permission denied" in lower || "api not enabled" in lower || "service_disabled" in lower || "attestation" in lower -> {
                     AiBrainException(
                         type = AiErrorType.APP_CHECK_OR_AUTH,
-                        message = buildAuthDiagnosticMessage(e, msg, lower, appCheckDiagnostic),
+                        message = buildAuthDiagnosticMessage(rootCause, combinedMsg, lower, appCheckDiagnostic),
                         cause = e
                     )
                 }
@@ -472,7 +506,7 @@ class FirebaseAIEngine(
                         cause = e
                     )
                 }
-                e is ServerException || "503" in lower || "500" in lower || "504" in lower || "overloaded" in lower || "unavailable" in lower -> {
+                chain.any { it is ServerException } || "503" in lower || "500" in lower || "504" in lower || "overloaded" in lower || "unavailable" in lower -> {
                     AiBrainException(
                         type = AiErrorType.SERVER_ERROR,
                         message = "The AI service ($modelName) is temporarily unavailable. Please try again shortly.",
@@ -480,9 +514,14 @@ class FirebaseAIEngine(
                     )
                 }
                 else -> {
+                    val userDetail = if (rootCause !== e) {
+                        "AI request failed on $modelName ($cleanRootDetail). Please try again."
+                    } else {
+                        combinedMsg.ifBlank { "AI generation failed on $modelName ($cleanRootDetail). Please try again." }
+                    }
                     AiBrainException(
                         type = AiErrorType.UNKNOWN,
-                        message = msg.ifBlank { "AI generation failed on $modelName. Please try again." },
+                        message = userDetail,
                         cause = e
                     )
                 }
@@ -511,13 +550,13 @@ class FirebaseAIEngine(
                     if (BuildConfig.DEBUG) {
                         "Debug App Check token failed (${diag.detail}). Register this device's debug token in Firebase Console > App Check."
                     } else {
-                        "Play Integrity App Check token failed (${diag.detail}). Register this release APK's SHA-256 and enable Play Integrity in Firebase Console > App Check."
+                        "reCAPTCHA App Check token failed (${diag.detail}). Verify recaptcha_site_key and reCAPTCHA Enterprise in Firebase Console > App Check."
                     }
                 "app check" in lowerMessage || "attestation" in lowerMessage ->
                     if (BuildConfig.DEBUG) {
                         "Verify this device's App Check debug token is registered in Firebase Console."
                     } else {
-                        "Verify Play Integrity and the release APK SHA-256 are registered in Firebase Console > App Check."
+                        "Verify reCAPTCHA Enterprise site key and App Check are configured in Firebase Console."
                     }
                 else ->
                     "Verify Firebase AI Logic is enabled, google-services.json matches com.aistudio.chatlufash.kqvmnr, and App Check is configured."

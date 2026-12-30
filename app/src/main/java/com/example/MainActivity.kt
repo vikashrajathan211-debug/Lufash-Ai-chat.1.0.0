@@ -1,9 +1,13 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -21,9 +25,12 @@ import com.example.ui.components.MigrateGuestDialog
 import com.example.ui.screens.ChatHomeScreen
 import com.example.ui.screens.GfChatScreen
 import com.example.ui.screens.GfProfileSetupScreen
+import com.example.ui.screens.LiveVoiceScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VoiceSettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.ChatLufashTheme
+import com.example.voice.live.LiveVoiceViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,13 +49,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ChatLufashApp(
-    viewModel: MainViewModel = viewModel()
+    viewModel: MainViewModel = viewModel(),
+    liveVoiceViewModel: LiveVoiceViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val liveVoiceState by liveVoiceViewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val groupedConversations by viewModel.groupedConversations.collectAsStateWithLifecycle()
@@ -62,6 +71,20 @@ private fun ChatLufashApp(
     val normalMemories by viewModel.normalMemories.collectAsStateWithLifecycle()
     val gfMemories by viewModel.gfMemories.collectAsStateWithLifecycle()
     val adultConfirmed by viewModel.gfAdultConfirmed.collectAsStateWithLifecycle()
+
+    val voicePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        liveVoiceViewModel.refreshPermissionsAndRoutes()
+    }
+    val requestVoicePermissions: () -> Unit = {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
+        voicePermissionsLauncher.launch(perms)
+    }
 
     val triggerGoogleSignIn: () -> Unit = {
         viewModel.setSigningIn(true)
@@ -154,7 +177,8 @@ private fun ChatLufashApp(
                     streamingStageLabel = uiState.streamingStageLabel,
                     onPauseVoicePlayback = viewModel::pauseVoicePlayback,
                     onResumeVoicePlayback = viewModel::resumeVoicePlayback,
-                    onReplayVoicePlayback = viewModel::replayVoicePlayback
+                    onReplayVoicePlayback = viewModel::replayVoicePlayback,
+                    onOpenLiveVoice = { viewModel.openLiveVoice(fromGf = false) }
                 )
             }
 
@@ -219,7 +243,9 @@ private fun ChatLufashApp(
                         onDeclineAdultAge = viewModel::declineGfAdultAge,
                         onPauseVoicePlayback = viewModel::pauseVoicePlayback,
                         onResumeVoicePlayback = viewModel::resumeVoicePlayback,
-                        onReplayVoicePlayback = viewModel::replayVoicePlayback
+                        onReplayVoicePlayback = viewModel::replayVoicePlayback,
+                        onOpenMemorySettings = viewModel::openSettings,
+                        onOpenLiveVoice = { viewModel.openLiveVoice(fromGf = true) }
                     )
                 }
             }
@@ -235,8 +261,14 @@ private fun ChatLufashApp(
                     onLanguageChange = viewModel::updateLanguage,
                     onPersonalizationSave = viewModel::updatePersonalization,
                     onHistoryToggle = viewModel::updateChatHistoryEnabled,
+                    onVoiceOutputToggle = viewModel::updateVoiceOutputEnabled,
                     onVoiceAutoSpeakToggle = viewModel::updateVoiceAutoSpeak,
                     onSpeechRateChange = viewModel::updateSpeechRate,
+                    onVoicePitchChange = viewModel::updateVoicePitch,
+                    onPreferFemaleVoiceToggle = viewModel::updatePreferFemaleVoice,
+                    onUseDeviceTtsToggle = viewModel::updateUseDeviceTts,
+                    onSelectDeviceVoice = viewModel::updateSelectedDeviceVoice,
+                    onRefreshDeviceVoices = viewModel::refreshDeviceVoices,
                     onExportAllChats = viewModel::shareAllChats,
                     onDeleteAllChats = viewModel::deleteAllChats,
                     onMigrateGuestChats = viewModel::migrateGuestChatsToAccount,
@@ -254,6 +286,7 @@ private fun ChatLufashApp(
                     onUpdateMemory = viewModel::updateMemory,
                     onDeleteMemory = viewModel::deleteMemory,
                     onClearMemories = viewModel::clearMemories,
+                    onExportMemories = viewModel::shareMemories,
                     adultConfirmed = adultConfirmed,
                     onAdultConfirmedChange = viewModel::updateAdultConfirmed,
                     gfProfileName = gfProfile?.name,
@@ -261,7 +294,47 @@ private fun ChatLufashApp(
                     voiceState = voiceState,
                     onTestVoice = viewModel::testVoicePlayback,
                     onStopVoice = viewModel::stopVoicePlayback,
-                    onReplayVoice = viewModel::replayVoicePlayback
+                    onReplayVoice = viewModel::replayVoicePlayback,
+                    onOpenLiveVoiceSettings = { viewModel.openVoiceSettings(AppScreen.SETTINGS) }
+                )
+            }
+
+            AppScreen.LIVE_VOICE -> {
+                LiveVoiceScreen(
+                    uiState = liveVoiceState,
+                    modeLabel = if (uiState.liveVoiceFromGf && gfProfile != null) {
+                        "GF Mode · ${gfProfile?.name.orEmpty()}"
+                    } else {
+                        "Normal Chat"
+                    },
+                    onStartConversation = {
+                        val instructions = viewModel.buildLiveVoiceInstructions(uiState.liveVoiceFromGf)
+                        liveVoiceViewModel.startLiveConversation(instructions)
+                    },
+                    onEndConversation = liveVoiceViewModel::endConversation,
+                    onToggleMute = liveVoiceViewModel::toggleMute,
+                    onInterrupt = liveVoiceViewModel::interruptResponse,
+                    onRetry = liveVoiceViewModel::retryConversation,
+                    onSelectAudioRoute = liveVoiceViewModel::selectAudioRoute,
+                    onRequestMicPermission = requestVoicePermissions,
+                    onOpenVoiceSettings = { viewModel.openVoiceSettings(AppScreen.LIVE_VOICE) },
+                    onBack = viewModel::closeLiveVoice
+                )
+            }
+
+            AppScreen.VOICE_SETTINGS -> {
+                VoiceSettingsScreen(
+                    uiState = liveVoiceState,
+                    onBack = {
+                        liveVoiceViewModel.stopPreview()
+                        viewModel.closeVoiceSettings()
+                    },
+                    onSelectVoice = liveVoiceViewModel::selectVoice,
+                    onPreviewVoice = liveVoiceViewModel::previewVoice,
+                    onSelectLanguage = liveVoiceViewModel::selectLanguage,
+                    onToggleCaptions = liveVoiceViewModel::setCaptionsEnabled,
+                    onSelectAudioRoute = liveVoiceViewModel::selectAudioRoute,
+                    onRequestMicPermission = requestVoicePermissions
                 )
             }
         }

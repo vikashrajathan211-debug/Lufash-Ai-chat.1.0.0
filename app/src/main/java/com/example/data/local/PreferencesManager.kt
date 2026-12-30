@@ -28,8 +28,17 @@ class PreferencesManager(private val context: Context) {
         val PERSONALIZATION = stringPreferencesKey("personalization")
         val RESPONSE_STYLE = stringPreferencesKey("response_style")
         val CHAT_HISTORY_ENABLED = booleanPreferencesKey("chat_history_enabled")
+        val VOICE_OUTPUT_ENABLED = booleanPreferencesKey("voice_output_enabled")
         val VOICE_AUTO_SPEAK = booleanPreferencesKey("voice_auto_speak")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
+        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val PREFER_FEMALE_VOICE = booleanPreferencesKey("prefer_female_voice")
+        val USE_DEVICE_TTS = booleanPreferencesKey("use_device_tts")
+        val SELECTED_DEVICE_VOICE = stringPreferencesKey("selected_device_voice")
+        val LIVE_VOICE_ID = stringPreferencesKey("live_voice_id")
+        val LIVE_VOICE_LANGUAGE = stringPreferencesKey("live_voice_language")
+        val LIVE_CAPTIONS_ENABLED = booleanPreferencesKey("live_captions_enabled")
+        val LIVE_AUDIO_ROUTE = stringPreferencesKey("live_audio_route")
         val NORMAL_MEMORY_ENABLED = booleanPreferencesKey("normal_memory_enabled")
         val GF_MEMORY_ENABLED = booleanPreferencesKey("gf_memory_enabled")
         val GF_ADULT_CONFIRMED = booleanPreferencesKey("gf_adult_confirmed")
@@ -54,8 +63,13 @@ class PreferencesManager(private val context: Context) {
             personalization = prefs[Keys.PERSONALIZATION] ?: "",
             responseStyle = ResponseStyle.fromString(prefs[Keys.RESPONSE_STYLE]),
             chatHistoryEnabled = prefs[Keys.CHAT_HISTORY_ENABLED] ?: true,
+            voiceOutputEnabled = prefs[Keys.VOICE_OUTPUT_ENABLED] ?: true,
             voiceAutoSpeak = prefs[Keys.VOICE_AUTO_SPEAK] ?: true,
-            speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f
+            speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
+            voicePitch = prefs[Keys.VOICE_PITCH] ?: 1.0f,
+            preferFemaleVoice = prefs[Keys.PREFER_FEMALE_VOICE] ?: true,
+            useDeviceTts = prefs[Keys.USE_DEVICE_TTS] ?: false,
+            selectedDeviceVoiceName = prefs[Keys.SELECTED_DEVICE_VOICE] ?: ""
         )
     }
 
@@ -100,6 +114,12 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun updateVoiceOutputEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VOICE_OUTPUT_ENABLED] = enabled
+        }
+    }
+
     suspend fun updateVoiceAutoSpeak(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.VOICE_AUTO_SPEAK] = enabled
@@ -109,6 +129,65 @@ class PreferencesManager(private val context: Context) {
     suspend fun updateSpeechRate(rate: Float) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SPEECH_RATE] = rate.coerceIn(0.6f, 1.8f)
+        }
+    }
+
+    suspend fun updateVoicePitch(pitch: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VOICE_PITCH] = pitch.coerceIn(0.6f, 1.5f)
+        }
+    }
+
+    suspend fun updatePreferFemaleVoice(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PREFER_FEMALE_VOICE] = enabled
+        }
+    }
+
+    suspend fun updateUseDeviceTts(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.USE_DEVICE_TTS] = enabled
+        }
+    }
+
+    suspend fun updateSelectedDeviceVoice(voiceName: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SELECTED_DEVICE_VOICE] = voiceName.trim().take(160)
+        }
+    }
+
+    // --- Live Voice (WebRTC / OpenAI Realtime) preferences — never stores ephemeral tokens ---
+
+    val liveVoiceSettings: Flow<com.example.voice.live.LiveVoiceSettings> = context.dataStore.data.map { prefs ->
+        com.example.voice.live.LiveVoiceSettings(
+            selectedVoice = com.example.voice.live.VoicePreset.fromId(prefs[Keys.LIVE_VOICE_ID]),
+            language = com.example.voice.live.VoiceLanguage.fromCode(prefs[Keys.LIVE_VOICE_LANGUAGE]),
+            captionsEnabled = prefs[Keys.LIVE_CAPTIONS_ENABLED] ?: true,
+            preferredAudioRoute = com.example.voice.live.AudioRouteType.fromName(prefs[Keys.LIVE_AUDIO_ROUTE])
+        )
+    }
+
+    suspend fun updateLiveVoiceId(preset: com.example.voice.live.VoicePreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIVE_VOICE_ID] = preset.id
+        }
+    }
+
+    suspend fun updateLiveVoiceLanguage(language: com.example.voice.live.VoiceLanguage) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIVE_VOICE_LANGUAGE] = language.code
+        }
+    }
+
+    suspend fun updateLiveCaptionsEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIVE_CAPTIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateLiveAudioRoute(route: com.example.voice.live.AudioRouteType) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIVE_AUDIO_ROUTE] = route.name
         }
     }
 

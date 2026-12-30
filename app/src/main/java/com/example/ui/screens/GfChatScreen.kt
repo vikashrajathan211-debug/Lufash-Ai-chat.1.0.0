@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
@@ -159,7 +160,9 @@ fun GfChatScreen(
     onDeclineAdultAge: () -> Unit = {},
     onPauseVoicePlayback: () -> Unit = {},
     onResumeVoicePlayback: () -> Unit = {},
-    onReplayVoicePlayback: () -> Unit = {}
+    onReplayVoicePlayback: () -> Unit = {},
+    onOpenMemorySettings: () -> Unit = {},
+    onOpenLiveVoice: () -> Unit = {}
 ) {
     BackHandler(onBack = onBackToNormalChat)
 
@@ -389,6 +392,14 @@ fun GfChatScreen(
                             containerColor = lufashColors.composerBackground
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Live Voice (WebRTC)") },
+                                leadingIcon = { Icon(Icons.Outlined.GraphicEq, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenLiveVoice()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.gf_edit_profile)) },
                                 leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                                 onClick = {
@@ -402,6 +413,14 @@ fun GfChatScreen(
                                 onClick = {
                                     menuExpanded = false
                                     showHistorySheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Memory & voice settings") },
+                                leadingIcon = { Icon(Icons.Outlined.EditNote, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenMemorySettings()
                                 }
                             )
                             DropdownMenuItem(

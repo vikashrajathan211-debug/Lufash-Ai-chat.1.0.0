@@ -34,6 +34,17 @@ class StreamingResponseManager(
         var activeModelName = primaryModelName
         var usedFallback = false
 
+        // Fail fast when offline rather than returning fake/cached AI text or burning quota
+        if (!aiEngine.isNetworkAvailable()) {
+            emit(
+                StreamEvent.Error(
+                    errorType = AiErrorType.OFFLINE,
+                    message = "No internet connection. Please reconnect and try again."
+                )
+            )
+            return@flow
+        }
+
         // Enforce local rate limits transparently before making a model call
         val limitCheck = sessionManager.checkAndConsumeQuota(isGuest = isGuest, config = aiEngine.config)
         if (!limitCheck.allowed) {
@@ -41,17 +52,6 @@ class StreamingResponseManager(
                 StreamEvent.Error(
                     errorType = AiErrorType.LOCAL_QUOTA_EXCEEDED,
                     message = limitCheck.errorMessage ?: "Usage limit reached. Please wait and try again later."
-                )
-            )
-            return@flow
-        }
-
-        // Fail fast when offline rather than returning fake/cached AI text
-        if (!aiEngine.isNetworkAvailable()) {
-            emit(
-                StreamEvent.Error(
-                    errorType = AiErrorType.OFFLINE,
-                    message = "No internet connection. Please reconnect and try again."
                 )
             )
             return@flow

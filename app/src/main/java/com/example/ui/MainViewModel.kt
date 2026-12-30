@@ -70,7 +70,9 @@ enum class AppScreen {
     HOME,
     SETTINGS,
     GF_SETUP,
-    GF_CHAT
+    GF_CHAT,
+    LIVE_VOICE,
+    VOICE_SETTINGS
 }
 
 data class ChatUiState(
@@ -107,7 +109,10 @@ data class ChatUiState(
     val activeModelName: String = "gemini-4-hydrogen",
     val streamingStageLabel: String = "Thinking…",
     val gfStreamingStageLabel: String = "Typing…",
-    val usageSnapshot: UsageSnapshot = UsageSnapshot(0, 30, 0, 120)
+    val usageSnapshot: UsageSnapshot = UsageSnapshot(0, 30, 0, 120),
+    val liveVoiceFromGf: Boolean = false,
+    val liveVoiceReturnScreen: AppScreen = AppScreen.HOME,
+    val voiceSettingsReturnScreen: AppScreen = AppScreen.SETTINGS
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -517,6 +522,67 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(currentScreen = AppScreen.HOME) }
     }
 
+    fun openLiveVoice(fromGf: Boolean) {
+        voiceController.stopSpeaking()
+        voiceController.cancelListening()
+        val returnScreen = if (fromGf) AppScreen.GF_CHAT else AppScreen.HOME
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.LIVE_VOICE,
+                liveVoiceFromGf = fromGf,
+                liveVoiceReturnScreen = returnScreen
+            )
+        }
+    }
+
+    fun closeLiveVoice() {
+        _uiState.update { it.copy(currentScreen = it.liveVoiceReturnScreen) }
+    }
+
+    fun openVoiceSettings(fromScreen: AppScreen = _uiState.value.currentScreen) {
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.VOICE_SETTINGS,
+                voiceSettingsReturnScreen = fromScreen
+            )
+        }
+    }
+
+    fun closeVoiceSettings() {
+        _uiState.update { it.copy(currentScreen = it.voiceSettingsReturnScreen) }
+    }
+
+    /**
+     * Builds strictly isolated system instructions for WebRTC Live Voice
+     * without mixing Normal Chat and GF Mode data.
+     */
+    fun buildLiveVoiceInstructions(fromGf: Boolean): String {
+        val currentSettings = settings.value
+        val confirmed = gfAdultConfirmed.value
+        val activeGf = gfProfile.value
+        return if (fromGf && activeGf != null) {
+            val base = gfChatEngine.buildSystemInstruction(
+                gfProfile = activeGf,
+                activeTool = _uiState.value.gfActiveTool,
+                adultConfirmed = confirmed
+            )
+            val mems = if (gfMemoryEnabled.value && gfMemories.value.isNotEmpty()) {
+                "\n\nGF Mode memories:\n" + gfMemories.value.take(8).joinToString("\n") { "- ${it.key}: ${it.value}" }
+            } else ""
+            (base + mems).take(1800)
+        } else {
+            val base = normalChatEngine.buildSystemInstruction(
+                settings = currentSettings,
+                activeTool = _uiState.value.activeTool,
+                adultConfirmed = confirmed
+            )
+            val mems = if (normalMemoryEnabled.value && normalMemories.value.isNotEmpty()) {
+                "\n\nNormal Chat memories:\n" + normalMemories.value.take(8).joinToString("\n") { "- ${it.key}: ${it.value}" }
+            } else ""
+            (base + mems).take(1800)
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
     }
@@ -791,13 +857,17 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
 
-                // Auto-speak reply if initiated from Voice Mode and setting enabled
-                if (voiceModeTriggeredSend && currentSettings.voiceAutoSpeak) {
+                // Auto-speak reply if initiated from Voice Mode and settings enabled
+                if (voiceModeTriggeredSend && currentSettings.voiceOutputEnabled && currentSettings.voiceAutoSpeak) {
                     voiceController.speak(
                         text = finalContent,
                         messageId = finalAssistantMsg.id,
                         languageName = currentSettings.language,
-                        speechRate = currentSettings.speechRate
+                        speechRate = currentSettings.speechRate,
+                        voicePitch = currentSettings.voicePitch,
+                        preferFemaleVoice = currentSettings.preferFemaleVoice,
+                        useDeviceTts = currentSettings.useDeviceTts,
+                        selectedDeviceVoiceName = currentSettings.selectedDeviceVoiceName
                     )
                 }
                 voiceModeTriggeredSend = false
@@ -1232,11 +1302,20 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun speakMessage(message: ChatMessage) {
+        val current = settings.value
+        if (!current.voiceOutputEnabled) {
+            _uiState.update { it.copy(errorMessage = "Voice output is disabled. Enable it in Settings.") }
+            return
+        }
         voiceController.speak(
             text = message.content,
             messageId = message.id,
-            languageName = settings.value.language,
-            speechRate = settings.value.speechRate
+            languageName = current.language,
+            speechRate = current.speechRate,
+            voicePitch = current.voicePitch,
+            preferFemaleVoice = current.preferFemaleVoice,
+            useDeviceTts = current.useDeviceTts,
+            selectedDeviceVoiceName = current.selectedDeviceVoiceName
         )
     }
 
@@ -1257,7 +1336,19 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun testVoicePlayback(languageName: String) {
-        voiceController.testVoice(languageName = languageName, speechRate = settings.value.speechRate)
+        val current = settings.value
+        voiceController.testVoice(
+            languageName = languageName,
+            speechRate = current.speechRate,
+            voicePitch = current.voicePitch,
+            preferFemaleVoice = current.preferFemaleVoice,
+            useDeviceTts = current.useDeviceTts,
+            selectedDeviceVoiceName = current.selectedDeviceVoiceName
+        )
+    }
+
+    fun refreshDeviceVoices() {
+        voiceController.refreshInstalledDeviceVoices()
     }
 
     // --- Settings updates ---
@@ -1289,6 +1380,13 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun updateVoiceOutputEnabled(enabled: Boolean) {
+        if (!enabled) voiceController.stopSpeaking()
+        viewModelScope.launch {
+            preferences.updateVoiceOutputEnabled(enabled)
+        }
+    }
+
     fun updateVoiceAutoSpeak(enabled: Boolean) {
         viewModelScope.launch {
             preferences.updateVoiceAutoSpeak(enabled)
@@ -1298,6 +1396,32 @@ class MainViewModel @JvmOverloads constructor(
     fun updateSpeechRate(rate: Float) {
         viewModelScope.launch {
             preferences.updateSpeechRate(rate)
+        }
+    }
+
+    fun updateVoicePitch(pitch: Float) {
+        viewModelScope.launch {
+            preferences.updateVoicePitch(pitch)
+        }
+    }
+
+    fun updatePreferFemaleVoice(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.updatePreferFemaleVoice(enabled)
+        }
+    }
+
+    fun updateUseDeviceTts(enabled: Boolean) {
+        voiceController.stopSpeaking()
+        if (enabled) voiceController.refreshInstalledDeviceVoices()
+        viewModelScope.launch {
+            preferences.updateUseDeviceTts(enabled)
+        }
+    }
+
+    fun updateSelectedDeviceVoice(voiceName: String) {
+        viewModelScope.launch {
+            preferences.updateSelectedDeviceVoice(voiceName)
         }
     }
 
@@ -1465,6 +1589,7 @@ class MainViewModel @JvmOverloads constructor(
                 memoryManager.saveApprovedMemory(mode, ownerId, category, key, value)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to save memory: ${e.message}")
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not save memory.") }
             }
         }
     }
@@ -1476,6 +1601,7 @@ class MainViewModel @JvmOverloads constructor(
                 memoryManager.updateMemory(id, mode, ownerId, category, key, value)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to update memory: ${e.message}")
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not update memory.") }
             }
         }
     }
@@ -1493,6 +1619,12 @@ class MainViewModel @JvmOverloads constructor(
             memoryManager.clearAllMemories(mode, ownerId)
             memoryManager.clearAllSummaries(mode, ownerId)
         }
+    }
+
+    fun shareMemories(mode: AiMode) {
+        val entries = if (mode == AiMode.GF) gfMemories.value else normalMemories.value
+        val markdown = MemoryManager.formatExportMarkdown(mode, entries)
+        shareText(markdown, "CHAT LUFASH ${mode.displayName} Memory")
     }
 
     fun openGfProfileEdit() {
@@ -1814,12 +1946,16 @@ class MainViewModel @JvmOverloads constructor(
                     )
                 }
 
-                if (fromVoiceMode && currentSettings.voiceAutoSpeak) {
+                if (fromVoiceMode && currentSettings.voiceOutputEnabled && currentSettings.voiceAutoSpeak) {
                     voiceController.speak(
                         text = completedText!!,
                         messageId = finalMsg.id,
                         languageName = currentSettings.language,
-                        speechRate = currentSettings.speechRate
+                        speechRate = currentSettings.speechRate,
+                        voicePitch = currentSettings.voicePitch,
+                        preferFemaleVoice = currentSettings.preferFemaleVoice,
+                        useDeviceTts = currentSettings.useDeviceTts,
+                        selectedDeviceVoiceName = currentSettings.selectedDeviceVoiceName
                     )
                 }
             } catch (e: TimeoutCancellationException) {

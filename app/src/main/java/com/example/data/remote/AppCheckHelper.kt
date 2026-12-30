@@ -7,7 +7,7 @@ import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -15,6 +15,7 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
+private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 private val providerInstalled = AtomicBoolean(false)
 
@@ -77,14 +78,30 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 Log.d(TAG, "Installed DebugAppCheckProviderFactory for project=${firebaseApp.options.projectId}")
             }
         } else {
-            // 3. Release builds: use Play Integrity provider (requires SHA-256 & Play Integrity registered in Firebase Console)
-            if (providerInstalled.compareAndSet(false, true)) {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    PlayIntegrityAppCheckProviderFactory.getInstance()
-                )
-                activeProviderName = "PlayIntegrityAppCheckProviderFactory"
-                initializationError = null
-                Log.d(TAG, "Installed PlayIntegrityAppCheckProviderFactory for project=${firebaseApp.options.projectId}")
+            // 3. Release builds: safely look up recaptcha_site_key without throwing Resources.NotFoundException
+            val resId = appContext.resources.getIdentifier(
+                RECAPTCHA_SITE_KEY_RES,
+                "string",
+                appContext.packageName
+            )
+            if (resId != 0) {
+                val siteKey = appContext.getString(resId)
+                if (siteKey.isNotBlank()) {
+                    if (providerInstalled.compareAndSet(false, true)) {
+                        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                            RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                        )
+                        activeProviderName = "RecaptchaAppCheckProviderFactory"
+                        initializationError = null
+                        Log.d(TAG, "Installed RecaptchaAppCheckProviderFactory for project=${firebaseApp.options.projectId}")
+                    }
+                } else {
+                    initializationError = "recaptcha_site_key resource string is blank."
+                    Log.e(TAG, initializationError!!)
+                }
+            } else {
+                initializationError = "recaptcha_site_key string resource not found in package."
+                Log.e(TAG, initializationError!!)
             }
         }
     } catch (e: Exception) {

@@ -118,8 +118,14 @@ fun SettingsScreen(
     onLanguageChange: (String) -> Unit,
     onPersonalizationSave: (String, ResponseStyle) -> Unit,
     onHistoryToggle: (Boolean) -> Unit,
+    onVoiceOutputToggle: (Boolean) -> Unit = {},
     onVoiceAutoSpeakToggle: (Boolean) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
+    onVoicePitchChange: (Float) -> Unit = {},
+    onPreferFemaleVoiceToggle: (Boolean) -> Unit = {},
+    onUseDeviceTtsToggle: (Boolean) -> Unit = {},
+    onSelectDeviceVoice: (String) -> Unit = {},
+    onRefreshDeviceVoices: () -> Unit = {},
     onExportAllChats: () -> Unit,
     onDeleteAllChats: () -> Unit,
     onMigrateGuestChats: () -> Unit,
@@ -137,6 +143,7 @@ fun SettingsScreen(
     onUpdateMemory: (AiMode, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onDeleteMemory: (AiMode, String) -> Unit = { _, _ -> },
     onClearMemories: (AiMode) -> Unit = {},
+    onExportMemories: (AiMode) -> Unit = {},
     adultConfirmed: Boolean = false,
     onAdultConfirmedChange: (Boolean) -> Unit = {},
     gfProfileName: String? = null,
@@ -144,7 +151,8 @@ fun SettingsScreen(
     voiceState: VoiceUiState = VoiceUiState(),
     onTestVoice: (String) -> Unit = {},
     onStopVoice: () -> Unit = {},
-    onReplayVoice: () -> Unit = {}
+    onReplayVoice: () -> Unit = {},
+    onOpenLiveVoiceSettings: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val lufashColors = LocalLufashColors.current
@@ -295,6 +303,22 @@ fun SettingsScreen(
             item {
                 SettingsSectionHeader("Voice")
                 SettingsCard {
+                    SettingsRow(
+                        icon = Icons.Outlined.GraphicEq,
+                        title = "Live Voice & Premium Voices (WebRTC)",
+                        subtitle = "Choose marin, coral, cedar, or ash · real previews · live captions",
+                        onClick = onOpenLiveVoiceSettings,
+                        testTag = "settings_live_voice_row"
+                    )
+                    HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
+                    SettingsToggleRow(
+                        icon = Icons.Outlined.RecordVoiceOver,
+                        title = "Enable voice output",
+                        subtitle = "Allow reading replies aloud in Normal Chat & GF Mode",
+                        checked = settings.voiceOutputEnabled,
+                        onCheckedChange = onVoiceOutputToggle
+                    )
+                    HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
                     SettingsToggleRow(
                         icon = Icons.Outlined.RecordVoiceOver,
                         title = "Auto-play voice replies",
@@ -302,6 +326,69 @@ fun SettingsScreen(
                         checked = settings.voiceAutoSpeak,
                         onCheckedChange = onVoiceAutoSpeakToggle
                     )
+                    HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
+                    SettingsToggleRow(
+                        icon = Icons.Outlined.FavoriteBorder,
+                        title = "Prefer female voice",
+                        subtitle = "Selects Indian female Gemini TTS or female-tagged device voice when available",
+                        checked = settings.preferFemaleVoice,
+                        onCheckedChange = onPreferFemaleVoiceToggle
+                    )
+                    HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
+                    SettingsToggleRow(
+                        icon = Icons.Outlined.GraphicEq,
+                        title = "Use Device Android TTS (offline)",
+                        subtitle = if (settings.useDeviceTts) {
+                            voiceState.activeDeviceVoiceLabel ?: "Uses installed device voices & supports pitch control"
+                        } else {
+                            "Off — using Gemini TTS (cloud expressive voice)"
+                        },
+                        checked = settings.useDeviceTts,
+                        onCheckedChange = onUseDeviceTtsToggle
+                    )
+                    if (settings.useDeviceTts) {
+                        HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Installed device voices",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                TextButton(onClick = onRefreshDeviceVoices) {
+                                    Text("Refresh")
+                                }
+                            }
+                            if (voiceState.availableDeviceVoices.isEmpty()) {
+                                Text(
+                                    text = "Tap Refresh or Test Voice to load installed English/Hindi voices from Android TTS.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    voiceState.availableDeviceVoices.take(10).forEach { voice ->
+                                        FilterChip(
+                                            selected = settings.selectedDeviceVoiceName == voice.name,
+                                            onClick = { onSelectDeviceVoice(voice.name) },
+                                            label = { Text(voice.displayLabel, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
                     var localRate by remember(settings.speechRate) { mutableFloatStateOf(settings.speechRate) }
                     Column(
@@ -314,7 +401,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Speech rate",
+                                text = "Speech speed",
                                 style = MaterialTheme.typography.bodyLarge
                             )
                             Text(
@@ -331,10 +418,42 @@ fun SettingsScreen(
                         )
                     }
                     HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
+                    var localPitch by remember(settings.voicePitch) { mutableFloatStateOf(settings.voicePitch) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Voice pitch (Device TTS)",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1fx", localPitch),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Slider(
+                            value = localPitch,
+                            onValueChange = { localPitch = it },
+                            onValueChangeFinished = { onVoicePitchChange(localPitch) },
+                            valueRange = 0.6f..1.5f
+                        )
+                    }
+                    HorizontalDivider(color = lufashColors.border, thickness = 1.dp)
                     SettingsRow(
                         icon = Icons.Outlined.GraphicEq,
-                        title = "Voice Engine",
-                        subtitle = "${voiceState.engineLabel} · ${voiceState.engineStatus.label}\nChirp 3 HD requires a custom Cloud TTS backend.",
+                        title = "Active Voice Engine",
+                        subtitle = if (settings.useDeviceTts) {
+                            "Device Android TTS · ${voiceState.activeDeviceVoiceLabel ?: "System default"}\nUses installed OS voices; gender tags come from the TTS engine."
+                        } else {
+                            "${voiceState.engineLabel} · ${voiceState.engineStatus.label}\nChirp 3 HD requires a custom Cloud TTS backend."
+                        },
                         onClick = {},
                         testTag = "settings_voice_engine_row"
                     )
@@ -746,7 +865,7 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = "Only user-approved memories stored here are shared with ${mode.displayName}. Memories are never mixed across modes.",
+                        text = "Only user-approved memories stored here are shared with ${mode.displayName}. Sync status: Local Room DB (strictly isolated per mode; passwords, tokens, OTPs & API keys are blocked).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -896,6 +1015,13 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { manageMemoryMode = null }) {
                     Text(stringResource(R.string.done))
+                }
+            },
+            dismissButton = {
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = { onExportMemories(mode) }) {
+                        Text("Export")
+                    }
                 }
             }
         )

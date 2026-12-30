@@ -92,4 +92,14 @@
     <string name="gf_edit_profile">Edit GF profile</string>
     <string name="gf_back_to_normal">Normal Chat</string>
     <string name="gf_new_chat">New GF Chat</string>
+    <string name="live_voice_title">Live Voice</string>
+    <string name="live_voice_settings_title">Voice Settings</string>
+    <string name="live_voice_start">Start Live Voice</string>
+    <string name="live_voice_end">End</string>
+    <string name="live_voice_mute">Mute microphone</string>
+    <string name="live_voice_unmute">Unmute microphone</string>
+    <string name="live_voice_interrupt">Interrupt</string>
+    <string name="live_voice_retry">Retry</string>
+    <string name="live_voice_captions_label">Live captions</string>
+    <string name="live_voice_backend_missing">Live Voice WebRTC backend is not configured. Deploy backend/voice-session-server and set VOICE_BACKEND_URL in Secrets / .env.</string>
 </resources>

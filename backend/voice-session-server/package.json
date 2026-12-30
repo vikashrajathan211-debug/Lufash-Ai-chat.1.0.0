@@ -1,0 +1,15 @@
+{
+  "name": "chat-lufash-voice-session-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Secure ephemeral Realtime API session & voice preview backend for CHAT LUFASH",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  }
+}

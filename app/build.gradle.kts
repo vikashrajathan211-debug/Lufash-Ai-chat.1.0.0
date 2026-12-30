@@ -20,6 +20,20 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val voiceBackendUrlRaw = (System.getenv("VOICE_BACKEND_URL") ?: run {
+      val envFile = rootProject.file(".env")
+      if (envFile.exists()) {
+        envFile.readLines()
+          .firstOrNull { it.trimStart().startsWith("VOICE_BACKEND_URL=") }
+          ?.substringAfter("=")
+          ?.trim()
+          ?.trim('"')
+      } else {
+        null
+      }
+    }).orEmpty().trim().trim('"').replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "VOICE_BACKEND_URL", "\"$voiceBackendUrlRaw\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -76,6 +90,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("VOICE_BACKEND_URL")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -113,11 +128,12 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
-  // implementation(libs.firebase.appcheck.recaptcha)
+  implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
-  implementation(libs.firebase.appcheck.playintegrity)
+  // implementation(libs.firebase.appcheck.playintegrity)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.stream.webrtc.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

@@ -150,6 +150,9 @@ class MemoryManager(
         require(entry.key.isNotBlank() && entry.value.isNotBlank()) {
             "Memory title and value cannot be empty."
         }
+        require(!containsSensitiveInfo("${entry.key} ${entry.value}")) {
+            "Sensitive information (passwords, tokens, API keys, OTPs, or card numbers) cannot be saved in Memory."
+        }
         dao.upsertMemory(entry.toEntity())
         return entry
     }
@@ -167,6 +170,9 @@ class MemoryManager(
         require(trimmedKey.isNotBlank() && trimmedValue.isNotBlank()) {
             "Memory title and value cannot be empty."
         }
+        require(!containsSensitiveInfo("$trimmedKey $trimmedValue")) {
+            "Sensitive information (passwords, tokens, API keys, OTPs, or card numbers) cannot be saved in Memory."
+        }
         val existing = dao.getMemoryById(id, mode.storageKey, ownerId)
             ?: throw IllegalArgumentException("Memory entry not found for this mode.")
         val updated = existing.toDomain().copy(
@@ -181,6 +187,87 @@ class MemoryManager(
 
     suspend fun deleteMemory(id: String, mode: AiMode, ownerId: String) {
         dao.deleteMemory(id, mode.storageKey, ownerId)
+    }
+
+    data class MemoryCandidate(
+        val category: String,
+        val key: String,
+        val value: String
+    )
+
+    companion object {
+        private val SENSITIVE_PATTERNS = listOf(
+            Regex("\\b(password|passcode|passwd|pin\\s+is|otp|cvv|secret\\s+key|private\\s+key|api[_\\s-]?key|access[_\\s-]?token|bearer\\s+[a-z0-9._-]+|jwt)\\b", RegexOption.IGNORE_CASE),
+            Regex("\\bAIza[0-9A-Za-z_-]{20,}\\b"),
+            Regex("\\bsk-[0-9A-Za-z_-]{16,}\\b"),
+            Regex("\\b(?:\\d[ -]*?){13,19}\\b")
+        )
+
+        private val TEMPORARY_MARKERS = Regex("\\b(right now|today|tonight|tomorrow|yesterday|currently|at the moment|abhi|aaj|kal|filhal)\\b", RegexOption.IGNORE_CASE)
+
+        private val EXPLICIT_REMEMBER_PATTERNS = listOf(
+            Regex("(?:please\\s+)?remember(?:\\s+that)?\\s+(.+)", RegexOption.IGNORE_CASE),
+            Regex("(?:yaad\\s+rakhna|yaad\\s+rakho)(?:\\s+ki)?\\s+(.+)", RegexOption.IGNORE_CASE)
+        )
+
+        private val FACT_PATTERNS = listOf(
+            Triple("Profile", "Name", Regex("\\b(?:my name is|call me|mera naam)\\s+([\\p{L}0-9' -]{2,40})(?:\\s+hai)?", RegexOption.IGNORE_CASE)),
+            Triple("Preference", "Preference", Regex("\\b(?:i prefer|always use|please reply in|mujhe\\s+.*\\s+pasand hai)\\s*([^.?!]{3,120})", RegexOption.IGNORE_CASE)),
+            Triple("Interest", "Interest", Regex("\\b(?:my hobby is|i love|i really like)\\s+([^.?!]{3,80})", RegexOption.IGNORE_CASE))
+        )
+
+        fun containsSensitiveInfo(text: String): Boolean {
+            if (text.isBlank()) return false
+            return SENSITIVE_PATTERNS.any { it.containsMatchIn(text) }
+        }
+
+        /**
+         * Identifies a safe, non-temporary, user-approved memory candidate from a message.
+         * Never extracts passwords, tokens, API keys, card numbers, questions, or temporary statements.
+         */
+        fun extractSafeMemoryCandidate(userMessage: String): MemoryCandidate? {
+            val trimmed = userMessage.trim()
+            if (trimmed.length < 6 || trimmed.contains('?')) return null
+            if (containsSensitiveInfo(trimmed)) return null
+
+            for (regex in EXPLICIT_REMEMBER_PATTERNS) {
+                val match = regex.find(trimmed) ?: continue
+                val detail = match.groupValues.getOrNull(1)?.trim()?.trimEnd('.', '!') ?: continue
+                if (detail.length in 3..300) {
+                    val label = detail.split(Regex("\\s+")).take(4).joinToString(" ").take(60)
+                    return MemoryCandidate(category = "Preference", key = label, value = detail)
+                }
+            }
+
+            if (TEMPORARY_MARKERS.containsMatchIn(trimmed)) return null
+
+            for ((category, key, regex) in FACT_PATTERNS) {
+                val match = regex.find(trimmed) ?: continue
+                val value = match.groupValues.getOrNull(1)?.trim()?.trimEnd('.', '!').orEmpty()
+                    .ifBlank { match.value.trim() }
+                if (value.length in 2..200) {
+                    return MemoryCandidate(category = category, key = key, value = value)
+                }
+            }
+            return null
+        }
+
+        fun formatExportMarkdown(mode: AiMode, entries: List<MemoryEntry>): String {
+            return buildString {
+                appendLine("# CHAT LUFASH — ${mode.displayName} Memory Export")
+                appendLine()
+                appendLine("Total entries: ${entries.size}")
+                appendLine("Mode isolation: ${mode.displayName} only (never mixed across modes)")
+                appendLine()
+                if (entries.isEmpty()) {
+                    appendLine("_No saved memories._")
+                } else {
+                    entries.forEach { entry ->
+                        appendLine("- **[${entry.category}] ${entry.key}**: ${entry.value}")
+                    }
+                }
+            }
+        }
     }
 
     suspend fun clearAllMemories(mode: AiMode, ownerId: String) {
@@ -282,7 +369,7 @@ class MemoryManager(
         val transcript = buildString {
             if (!existing?.summaryText.isNullOrBlank()) {
                 appendLine("Previous summary:")
-                appendLine(existing?.summaryText)
+                appendLine(existing.summaryText)
                 appendLine()
             }
             appendLine("Messages to condense:")

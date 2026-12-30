@@ -7,6 +7,9 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +36,13 @@ enum class VoiceEngineStatus(val label: String) {
     ERROR("Voice error")
 }
 
+data class DeviceVoiceOption(
+    val name: String,
+    val displayLabel: String,
+    val localeTag: String,
+    val looksFemale: Boolean
+)
+
 data class VoiceUiState(
     val isListening: Boolean = false,
     val isSynthesizing: Boolean = false,
@@ -50,6 +60,8 @@ data class VoiceUiState(
     val activeEmotion: VoiceEmotion = VoiceEmotion.WARM_CARING,
     val canReplay: Boolean = false,
     val playbackProgress: Float = 0f,
+    val availableDeviceVoices: List<DeviceVoiceOption> = emptyList(),
+    val activeDeviceVoiceLabel: String? = null,
     val error: String? = null
 )
 
@@ -72,6 +84,10 @@ class VoiceController(private val appContext: Context) {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var onFinalResultCallback: ((String) -> Unit)? = null
+    private var deviceTts: TextToSpeech? = null
+    @Volatile
+    private var deviceTtsReady: Boolean = false
+    private var pendingDeviceSpeak: (() -> Unit)? = null
 
     private var playbackJob: Job? = null
     @Volatile
@@ -87,6 +103,129 @@ class VoiceController(private val appContext: Context) {
     private var lastReplayMessageId: String? = null
     private var lastReplayLanguageCode: String = "en-IN"
     private var lastReplayEmotion: VoiceEmotion = VoiceEmotion.WARM_CARING
+
+    private fun ensureDeviceTtsInitialized(onReady: (() -> Unit)? = null) {
+        if (deviceTts != null && deviceTtsReady) {
+            onReady?.invoke()
+            return
+        }
+        if (onReady != null) pendingDeviceSpeak = onReady
+        if (deviceTts != null) return
+        try {
+            deviceTts = TextToSpeech(appContext) { status ->
+                deviceTtsReady = status == TextToSpeech.SUCCESS
+                if (deviceTtsReady) {
+                    deviceTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            _state.update {
+                                it.copy(
+                                    isSynthesizing = false,
+                                    isSpeaking = true,
+                                    isPaused = false,
+                                    engineStatus = VoiceEngineStatus.SPEAKING,
+                                    error = null
+                                )
+                            }
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            _state.update {
+                                it.copy(
+                                    isSynthesizing = false,
+                                    isSpeaking = false,
+                                    isPaused = false,
+                                    speakingMessageId = null,
+                                    engineStatus = VoiceEngineStatus.READY,
+                                    playbackProgress = 1f
+                                )
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            _state.update {
+                                it.copy(
+                                    isSynthesizing = false,
+                                    isSpeaking = false,
+                                    isPaused = false,
+                                    speakingMessageId = null,
+                                    engineStatus = VoiceEngineStatus.ERROR,
+                                    error = "Device text-to-speech playback failed."
+                                )
+                            }
+                        }
+                    })
+                    refreshInstalledDeviceVoices()
+                    pendingDeviceSpeak?.invoke()
+                    pendingDeviceSpeak = null
+                } else {
+                    pendingDeviceSpeak = null
+                    _state.update {
+                        it.copy(
+                            isSynthesizing = false,
+                            isSpeaking = false,
+                            engineStatus = VoiceEngineStatus.ERROR,
+                            error = "Android TextToSpeech is unavailable on this device."
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            pendingDeviceSpeak = null
+            Log.e(TAG, "Failed to initialize Android TextToSpeech", e)
+            _state.update {
+                it.copy(
+                    isSynthesizing = false,
+                    isSpeaking = false,
+                    engineStatus = VoiceEngineStatus.ERROR,
+                    error = "Unable to initialize Android TextToSpeech."
+                )
+            }
+        }
+    }
+
+    fun refreshInstalledDeviceVoices() {
+        val tts = deviceTts ?: run {
+            ensureDeviceTtsInitialized()
+            return
+        }
+        val voices = try {
+            tts.voices.orEmpty()
+                .filter { v ->
+                    val tag = v.locale?.toLanguageTag().orEmpty().lowercase()
+                    tag.startsWith("en") || tag.startsWith("hi")
+                }
+                .sortedWith(compareByDescending<Voice> { isLikelyFemaleVoice(it) }.thenBy { it.locale?.toLanguageTag().orEmpty() }.thenBy { it.name })
+                .take(24)
+                .map { v ->
+                    val femaleHint = isLikelyFemaleVoice(v)
+                    val tag = v.locale?.toLanguageTag().orEmpty()
+                    DeviceVoiceOption(
+                        name = v.name,
+                        displayLabel = buildString {
+                            append(v.locale?.displayName?.ifBlank { tag } ?: tag)
+                            if (femaleHint) append(" · Female tag")
+                            if (v.isNetworkConnectionRequired) append(" · Online") else append(" · Offline")
+                        },
+                        localeTag = tag,
+                        looksFemale = femaleHint
+                    )
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        _state.update { it.copy(availableDeviceVoices = voices) }
+    }
+
+    private fun isLikelyFemaleVoice(voice: Voice): Boolean {
+        val nameLower = voice.name.lowercase()
+        val features = voice.features.orEmpty().joinToString(" ").lowercase()
+        return nameLower.contains("female") ||
+            nameLower.contains("-f-") ||
+            features.contains("female") ||
+            nameLower.contains("hin-ind-x-hie") ||
+            nameLower.contains("end-ind-x-end")
+    }
 
     fun startListening(languageName: String = "English", onFinalResult: (String) -> Unit) {
         stopSpeaking()
@@ -153,14 +292,19 @@ class VoiceController(private val appContext: Context) {
     }
 
     /**
-     * Speaks a response using Google Gemini TTS with the permanent Indian female voice identity.
+     * Speaks a response using either Google Gemini TTS (default cloud expressive Indian female voice)
+     * or the installed Android TextToSpeech engine (supports offline playback, pitch, and installed voices).
      * Cancels any prior playback immediately to prevent overlapping audio.
      */
     fun speak(
         text: String,
         messageId: String? = null,
         languageName: String = "English",
-        speechRate: Float = 1.0f
+        speechRate: Float = 1.0f,
+        voicePitch: Float = 1.0f,
+        preferFemaleVoice: Boolean = true,
+        useDeviceTts: Boolean = false,
+        selectedDeviceVoiceName: String = ""
     ) {
         val prepared = SpeechTextNormalizer.prepareForSpeech(
             rawText = text,
@@ -173,15 +317,30 @@ class VoiceController(private val appContext: Context) {
         activeSessionToken = sessionToken
         pausedFlag = false
 
+        if (useDeviceTts) {
+            speakWithDeviceTts(
+                text = prepared.chunks.joinToString(" "),
+                messageId = messageId,
+                locale = localeForLanguage(languageName),
+                speechRate = speechRate.coerceIn(0.6f, 1.8f),
+                voicePitch = voicePitch.coerceIn(0.6f, 1.5f),
+                preferFemaleVoice = preferFemaleVoice,
+                selectedVoiceName = selectedDeviceVoiceName
+            )
+            return
+        }
+
         _state.update {
             it.copy(
                 isSynthesizing = true,
                 isSpeaking = false,
                 isPaused = false,
                 speakingMessageId = messageId,
+                engineLabel = VoiceEngineType.GEMINI_TTS.displayLabel,
                 engineStatus = VoiceEngineStatus.CONNECTING,
                 activeLanguageCode = prepared.detectedLanguage.languageCode,
                 activeEmotion = prepared.emotion,
+                activeDeviceVoiceLabel = null,
                 playbackProgress = 0f,
                 error = null
             )
@@ -222,7 +381,7 @@ class VoiceController(private val appContext: Context) {
                             }
                         }
 
-                        localTrack?.let { track ->
+                        localTrack.let { track ->
                             geminiVoiceEngine.writeChunkWithPauseSupport(
                                 track = track,
                                 bytes = audioChunk.pcmBytes,
@@ -283,14 +442,88 @@ class VoiceController(private val appContext: Context) {
         }
     }
 
-    fun testVoice(languageName: String = "Hinglish", speechRate: Float = 1.0f) {
+    private fun speakWithDeviceTts(
+        text: String,
+        messageId: String?,
+        locale: Locale,
+        speechRate: Float,
+        voicePitch: Float,
+        preferFemaleVoice: Boolean,
+        selectedVoiceName: String
+    ) {
+        _state.update {
+            it.copy(
+                isSynthesizing = true,
+                isSpeaking = false,
+                isPaused = false,
+                speakingMessageId = messageId,
+                engineLabel = "Device Android TTS",
+                engineStatus = VoiceEngineStatus.CONNECTING,
+                activeLanguageCode = locale.toLanguageTag(),
+                error = null
+            )
+        }
+        ensureDeviceTtsInitialized {
+            val tts = deviceTts ?: return@ensureDeviceTtsInitialized
+            try {
+                val langStatus = tts.setLanguage(locale)
+                if (langStatus == TextToSpeech.LANG_MISSING_DATA || langStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.forLanguageTag("en-IN"))
+                }
+                val installed = tts.voices.orEmpty()
+                val explicit = selectedVoiceName.takeIf { it.isNotBlank() }?.let { name ->
+                    installed.firstOrNull { it.name == name }
+                }
+                val chosen = explicit ?: installed
+                    .filter { v -> v.locale?.language.equals(locale.language, ignoreCase = true) }
+                    .let { matching ->
+                        if (preferFemaleVoice) matching.firstOrNull { isLikelyFemaleVoice(it) } ?: matching.firstOrNull()
+                        else matching.firstOrNull()
+                    }
+                if (chosen != null) {
+                    tts.voice = chosen
+                }
+                tts.setSpeechRate(speechRate)
+                tts.setPitch(voicePitch)
+                val label = chosen?.let { v ->
+                    "${v.locale?.toLanguageTag().orEmpty()}${if (isLikelyFemaleVoice(v)) " (female-tagged)" else " (engine default)"}"
+                } ?: "Default device voice"
+                _state.update { it.copy(activeDeviceVoiceLabel = label) }
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, messageId ?: UUID.randomUUID().toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "Device TTS speak failed", e)
+                _state.update {
+                    it.copy(
+                        isSynthesizing = false,
+                        isSpeaking = false,
+                        speakingMessageId = null,
+                        engineStatus = VoiceEngineStatus.ERROR,
+                        error = e.localizedMessage ?: "Device TTS failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun testVoice(
+        languageName: String = "Hinglish",
+        speechRate: Float = 1.0f,
+        voicePitch: Float = 1.0f,
+        preferFemaleVoice: Boolean = true,
+        useDeviceTts: Boolean = false,
+        selectedDeviceVoiceName: String = ""
+    ) {
         val sample = SpeechTextNormalizer.TEST_SENTENCES[languageName]
             ?: SpeechTextNormalizer.TEST_SENTENCES.getValue("Hinglish")
         speak(
             text = sample,
             messageId = "voice_test_$languageName",
             languageName = languageName,
-            speechRate = speechRate
+            speechRate = speechRate,
+            voicePitch = voicePitch,
+            preferFemaleVoice = preferFemaleVoice,
+            useDeviceTts = useDeviceTts,
+            selectedDeviceVoiceName = selectedDeviceVoiceName
         )
     }
 
@@ -399,8 +632,13 @@ class VoiceController(private val appContext: Context) {
     fun stopSpeaking(preserveReplay: Boolean = true) {
         activeSessionToken = ""
         pausedFlag = false
+        pendingDeviceSpeak = null
         playbackJob?.cancel()
         playbackJob = null
+        try {
+            deviceTts?.stop()
+        } catch (_: Exception) {
+        }
         releaseTrack(activeTrack)
         activeTrack = null
         if (!preserveReplay) {
@@ -430,6 +668,12 @@ class VoiceController(private val appContext: Context) {
 
     fun release() {
         stopSpeaking(preserveReplay = false)
+        try {
+            deviceTts?.shutdown()
+        } catch (_: Exception) {
+        }
+        deviceTts = null
+        deviceTtsReady = false
         try {
             speechRecognizer?.destroy()
         } catch (_: Exception) {
