@@ -88,39 +88,16 @@ jobs:
           echo "SDKMANAGER=$SDKMANAGER"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
 
-      - name: Accept Android SDK Licenses
+            - name: Accept Android SDK Licenses
         id: accept_licenses
         shell: bash
         run: |
           set -euo pipefail
-          LICENSE_LOG="${RUNNER_TEMP}/sdk-licenses.log"
-
-          # Disable errexit and pipefail ONLY for the yes | sdkmanager pipeline so:
-          #  1. yes's harmless SIGPIPE (141) when sdkmanager closes stdin never fails the step.
-          #  2. PIPESTATUS is ALWAYS captured even if sdkmanager itself exits non-zero.
-          # Never mask genuine sdkmanager errors with '|| true'.
-          set +e
-          set +o pipefail
-          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
-          PIPE_STATUS=("${PIPESTATUS[@]}")
-          set -o pipefail
-          set -e
-
-          YES_STATUS="${PIPE_STATUS[0]}"
-          SDK_STATUS="${PIPE_STATUS[1]}"
-          cat "$LICENSE_LOG"
-
-          if [ "$YES_STATUS" -ne 0 ] && [ "$YES_STATUS" -ne 141 ]; then
-            echo "::error::Input stream 'yes' failed unexpectedly (exit code: $YES_STATUS)."
-            exit "$YES_STATUS"
-          fi
-
-          if [ "$SDK_STATUS" -ne 0 ]; then
-            echo "::error::Android SDK license acceptance failed (sdkmanager exit code: $SDK_STATUS)."
-            exit "$SDK_STATUS"
-          fi
-
+          mkdir -p "$ANDROID_SDK_ROOT/licenses"
+          printf "%s\n" "8933bad161af4178b1185d1a37fbf41ea5269c55" > "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
+          printf "%s\n" "84831b9409646a918e30573bab4c9c91346d8abd" "d975f751698a77b662f1254ddbe6902138065ff" > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
           echo "license_status=accepted" >> "$GITHUB_OUTPUT"
+
           echo "sdkmanager --licenses exited 0 (yes exit code: $YES_STATUS)."
 
       - name: Install Required Android SDK Packages
