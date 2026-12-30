@@ -47,13 +47,15 @@ jobs:
           DIAG_DIR="${RUNNER_TEMP}/diagnostics"
           OUT_DIR="${RUNNER_TEMP}/artifact-staging"
           mkdir -p "$DIAG_DIR" "$OUT_DIR"
-          echo "DIAG_DIR=$DIAG_DIR" >> "$GITHUB_ENV"
-          echo "ARTIFACT_STAGE_DIR=$OUT_DIR" >> "$GITHUB_ENV"
-          echo "BUILD_STATUS=running" >> "$GITHUB_ENV"
-          echo "LICENSE_STATUS=pending" >> "$GITHUB_ENV"
-          echo "SDK_INSTALL_STATUS=pending" >> "$GITHUB_ENV"
-          echo "DETECTED_JAVA_VERSION=unknown" >> "$GITHUB_ENV"
-          echo "DETECTED_GRADLE_VERSION=unknown" >> "$GITHUB_ENV"
+          {
+            echo "DIAG_DIR=$DIAG_DIR"
+            echo "ARTIFACT_STAGE_DIR=$OUT_DIR"
+            echo "BUILD_STATUS=running"
+            echo "LICENSE_STATUS=pending"
+            echo "SDK_INSTALL_STATUS=pending"
+            echo "DETECTED_JAVA_VERSION=unknown"
+            echo "DETECTED_GRADLE_VERSION=unknown"
+          } >> "$GITHUB_ENV"
 
       - name: Checkout Repository
         id: checkout
@@ -274,9 +276,12 @@ jobs:
             exit 1
           fi
 
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "SDKMANAGER=$SDKMANAGER"
+          } >> "$GITHUB_ENV"
+
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
 
@@ -291,13 +296,24 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          LICENSE_LOG="${DIAG_DIR}/sdk-licenses.log"
+          SDKMANAGER="${SDKMANAGER:-}"
 
-          if [ -z "${SDKMANAGER:-}" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager binary is missing or not executable: '${SDKMANAGER:-}'"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            elif command -v sdkmanager >/dev/null 2>&1; then
+              SDKMANAGER="$(command -v sdkmanager)"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager binary is missing or not executable under '$SDK_ROOT'"
             echo "LICENSE_STATUS=failed_missing_sdkmanager" >> "$GITHUB_ENV"
             exit 1
           fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          LICENSE_LOG="${DIAG_DIR}/sdk-licenses.log"
 
           set +e
           set +o pipefail
@@ -347,6 +363,9 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDKMANAGER:-$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager}"
+          test -x "$SDKMANAGER" || { echo "::error::sdkmanager not executable at $SDKMANAGER"; exit 1; }
+
           SDK_LIST="${DIAG_DIR}/sdk-available.txt"
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
 
@@ -370,7 +389,7 @@ jobs:
           if [ -z "$BUILD_TOOLS_VER" ] || ! grep -qE "^[[:space:]]*${REQUIRED_PLATFORM}[[:space:]]*\|" "$SDK_LIST"; then
             if grep -qE "^[[:space:]]*${CMDLINE_TOOLS_PKG}[[:space:]]*\|" "$SDK_LIST"; then
               echo "Refreshing ${CMDLINE_TOOLS_PKG} to discover latest SDK metadata..."
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$CMDLINE_TOOLS_PKG"
+              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$CMDLINE_TOOLS_PKG"
               if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
                 SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
                 echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
@@ -439,3 +458,4 @@ jobs:
           test -f "$BUILD_TOOLS_DIR/source.properties" || { echo "::error::Missing $BUILD_TOOLS_DIR/source.properties"; exit 1; }
           test -x "$AAPT2" || { echo "::error::Missing executable aapt2 at $AAPT2"; exit 1; }
           test -x "$APKSIGNER" || { echo "::error::Missing executable apksigner at $APKSIGNER"; exit 1; }
+          echo "SDK_INSTALL_STATUS=installed" >> "$GITHUB_ENV"
