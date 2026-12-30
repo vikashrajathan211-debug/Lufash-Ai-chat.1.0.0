@@ -169,11 +169,22 @@ class FirebaseAIEngine(
         val userContent = buildCurrentUserContent(context)
 
         val candidates = buildList {
+            val resolvedPrimaryThinking = sanitizeThinkingLevel(selectedModel, baseThinking)
+            val hasMedia = context.mediaPayload.images.isNotEmpty() || context.mediaPayload.documents.isNotEmpty()
+            val primaryTimeout = if (
+                resolvedPrimaryThinking == ThinkingLevel.HIGH ||
+                resolvedPrimaryThinking == ThinkingLevel.MEDIUM ||
+                hasMedia
+            ) {
+                currentConfig.primaryTimeoutMs.coerceAtLeast(90_000L)
+            } else {
+                currentConfig.primaryTimeoutMs
+            }
             add(
                 ModelAttempt(
                     modelName = selectedModel,
-                    thinkingLevel = sanitizeThinkingLevel(selectedModel, baseThinking),
-                    timeoutMs = currentConfig.primaryTimeoutMs,
+                    thinkingLevel = resolvedPrimaryThinking,
+                    timeoutMs = primaryTimeout,
                     isFallback = false
                 )
             )
@@ -196,6 +207,7 @@ class FirebaseAIEngine(
         for ((index, attempt) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
             val accumulated = StringBuilder()
+            val startMs = System.currentTimeMillis()
             try {
                 val model = createModel(
                     modelName = attempt.modelName,
@@ -229,15 +241,23 @@ class FirebaseAIEngine(
                 return@flow
             } catch (e: CancellationException) {
                 if (e is TimeoutCancellationException) {
+                    val elapsedMs = System.currentTimeMillis() - startMs
                     val canFallback = index < candidates.lastIndex && accumulated.isEmpty()
                     if (canFallback) {
-                        Log.w(TAG, "Primary model ${attempt.modelName} timed out before first token; failing over to ${candidates[index + 1].modelName}")
+                        Log.w(
+                            TAG,
+                            "Model ${attempt.modelName} (thinking=${attempt.thinkingLevel}) timed out after ${elapsedMs}ms before first token; failing over to ${candidates[index + 1].modelName}"
+                        )
                         lastError = e
                         continue
                     }
+                    Log.e(
+                        TAG,
+                        "Model ${attempt.modelName} (thinking=${attempt.thinkingLevel}) timed out after ${elapsedMs}ms (receivedChars=${accumulated.length})"
+                    )
                     throw AiBrainException(
                         type = AiErrorType.TIMEOUT,
-                        message = "Request to ${attempt.modelName} timed out. Please check your connection and try again.",
+                        message = "Request to ${attempt.modelName} timed out after ${attempt.timeoutMs / 1000}s. Please check your connection and try again.",
                         cause = e
                     )
                 }

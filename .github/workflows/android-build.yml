@@ -95,15 +95,19 @@ jobs:
           set -euo pipefail
           LICENSE_LOG="${RUNNER_TEMP}/sdk-licenses.log"
 
-          # Disable pipefail ONLY for the yes | sdkmanager pipeline so yes's SIGPIPE (141)
-          # does not mask sdkmanager's real exit code. Never hide errors with '|| true'.
+          # Disable errexit and pipefail ONLY for the yes | sdkmanager pipeline so:
+          #  1. yes's harmless SIGPIPE (141) when sdkmanager closes stdin never fails the step.
+          #  2. PIPESTATUS is ALWAYS captured even if sdkmanager itself exits non-zero.
+          # Never mask genuine sdkmanager errors with '|| true'.
+          set +e
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
           PIPE_STATUS=("${PIPESTATUS[@]}")
           set -o pipefail
+          set -e
 
           YES_STATUS="${PIPE_STATUS[0]}"
-          LICENSE_STATUS="${PIPE_STATUS[1]}"
+          SDK_STATUS="${PIPE_STATUS[1]}"
           cat "$LICENSE_LOG"
 
           if [ "$YES_STATUS" -ne 0 ] && [ "$YES_STATUS" -ne 141 ]; then
@@ -111,9 +115,9 @@ jobs:
             exit "$YES_STATUS"
           fi
 
-          if [ "$LICENSE_STATUS" -ne 0 ]; then
-            echo "::error::Android SDK license acceptance failed (sdkmanager exit code: $LICENSE_STATUS)."
-            exit "$LICENSE_STATUS"
+          if [ "$SDK_STATUS" -ne 0 ]; then
+            echo "::error::Android SDK license acceptance failed (sdkmanager exit code: $SDK_STATUS)."
+            exit "$SDK_STATUS"
           fi
 
           echo "license_status=accepted" >> "$GITHUB_OUTPUT"
@@ -136,16 +140,24 @@ jobs:
                 SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
                 echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
               fi
+              set +e
               set +o pipefail
-              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "${RUNNER_TEMP}/sdk-licenses-post-update.log" 2>&1
+              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > "${RUNNER_TEMP}/sdk-licenses-post-update.log" 2>&1
               UPDATE_PIPE=("${PIPESTATUS[@]}")
               set -o pipefail
+              set -e
               cat "${RUNNER_TEMP}/sdk-licenses-post-update.log"
-              if [ "${UPDATE_PIPE[1]}" -ne 0 ]; then
-                echo "::error::Post-update SDK license acceptance failed (exit code: ${UPDATE_PIPE[1]})."
-                exit "${UPDATE_PIPE[1]}"
+              UPDATE_YES_STATUS="${UPDATE_PIPE[0]}"
+              UPDATE_SDK_STATUS="${UPDATE_PIPE[1]}"
+              if [ "$UPDATE_YES_STATUS" -ne 0 ] && [ "$UPDATE_YES_STATUS" -ne 141 ]; then
+                echo "::error::Post-update input stream 'yes' failed unexpectedly (exit code: $UPDATE_YES_STATUS)."
+                exit "$UPDATE_YES_STATUS"
               fi
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
+              if [ "$UPDATE_SDK_STATUS" -ne 0 ]; then
+                echo "::error::Post-update SDK license acceptance failed (exit code: $UPDATE_SDK_STATUS)."
+                exit "$UPDATE_SDK_STATUS"
+              fi
+              "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --list > "$SDK_LIST"
             fi
           fi
 
