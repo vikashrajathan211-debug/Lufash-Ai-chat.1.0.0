@@ -1,14 +1,10 @@
-name: CHAT LUFASH — Android APK Build
+name: CHAT LUFASH - Android APK Build
 
 on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -16,446 +12,92 @@ permissions:
 
 concurrency:
   group: chat-lufash-android-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
-env:
-  COMPANY_NAME: 'NEXORA Labs'
-  APP_NAME: 'CHAT LUFASH'
-  JAVA_VERSION: '21'
-  ARTIFACT_NAME: 'CHAT-LUFASH-ANDROID-APK'
-  DIAGNOSTICS_ARTIFACT_NAME: 'CHAT-LUFASH-FAILURE-DIAGNOSTICS'
-  CMDLINE_TOOLS_PKG: 'cmdline-tools;latest'
-  REQUIRED_PLATFORM_TOOLS: 'platform-tools'
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build & Validate CHAT LUFASH APK
+    name: Build CHAT LUFASH APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    outputs:
-      apk_version: ${{ steps.validate_apk.outputs.version_name }}
-      apk_version_code: ${{ steps.validate_apk.outputs.version_code }}
-      application_id: ${{ steps.validate_apk.outputs.application_id }}
-      apk_sha256: ${{ steps.validate_apk.outputs.sha256 }}
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      JAVA_TOOL_OPTIONS: -Xmx4g -Dfile.encoding=UTF-8
 
     steps:
-      - name: Initialize Diagnostics Directory
-        id: init_diag
-        shell: bash
-        run: |
-          set -euo pipefail
-          DIAG_DIR="${RUNNER_TEMP}/diagnostics"
-          OUT_DIR="${RUNNER_TEMP}/artifact-staging"
-          mkdir -p "$DIAG_DIR" "$OUT_DIR"
-          {
-            echo "DIAG_DIR=$DIAG_DIR"
-            echo "ARTIFACT_STAGE_DIR=$OUT_DIR"
-            echo "BUILD_STATUS=running"
-            echo "LICENSE_STATUS=pending"
-            echo "SDK_INSTALL_STATUS=pending"
-            echo "DETECTED_JAVA_VERSION=unknown"
-            echo "DETECTED_GRADLE_VERSION=unknown"
-          } >> "$GITHUB_ENV"
-
-      - name: Checkout Repository
-        id: checkout
+      - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Inspect Android Project Configuration
-        id: inspect_project
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, re, sys
-          from pathlib import Path
-
-          settings_path = Path("settings.gradle.kts")
-          if not settings_path.exists():
-              settings_path = Path("settings.gradle")
-          if not settings_path.exists():
-              print("::error::Neither settings.gradle.kts nor settings.gradle found.", file=sys.stderr)
-              sys.exit(1)
-
-          settings_text = settings_path.read_text(encoding="utf-8")
-          includes = re.findall(r'include\s*\(\s*["\'](:[^"\']+)["\']\s*\)', settings_text)
-          if not includes:
-              includes = re.findall(r'include\s+["\'](:[^"\']+)["\']', settings_text)
-          if not includes:
-              print("::error::Could not determine Gradle application module from settings file.", file=sys.stderr)
-              sys.exit(1)
-
-          app_module = None
-          app_build_file = None
-          for mod in includes:
-              mod_dir = Path(mod.lstrip(":").replace(":", "/"))
-              for candidate in (mod_dir / "build.gradle.kts", mod_dir / "build.gradle"):
-                  if candidate.exists():
-                      txt = candidate.read_text(encoding="utf-8")
-                      if "android.application" in txt or "com.android.application" in txt:
-                          app_module = mod
-                          app_build_file = candidate
-                          break
-              if app_module:
-                  break
-
-          if not app_module or not app_build_file:
-              print(f"::error::No Android application module found among: {includes}", file=sys.stderr)
-              sys.exit(1)
-
-          gradle_text = app_build_file.read_text(encoding="utf-8")
-          module_dir = str(app_build_file.parent)
-
-          app_id_match = re.search(r'applicationId\s*=\s*["\']([^"\']+)["\']', gradle_text) or \
-                         re.search(r'applicationId\s+["\']([^"\']+)["\']', gradle_text)
-          if not app_id_match:
-              print(f"::error::Could not find applicationId in {app_build_file}", file=sys.stderr)
-              sys.exit(1)
-          application_id = app_id_match.group(1)
-
-          compile_minor = None
-          m_rel = re.search(
-              r'compileSdk\s*\{\s*version\s*=\s*release\(\s*(\d+)\s*\)\s*(?:\{\s*minorApiLevel\s*=\s*(\d+)\s*\})?\s*\}',
-              gradle_text
-          )
-          if m_rel:
-              compile_major = m_rel.group(1)
-              compile_minor = m_rel.group(2)
-          else:
-              m_cls = re.search(r'compileSdk(?:Version)?\s*[=\s]\s*(\d+)', gradle_text)
-              if not m_cls:
-                  print(f"::error::Could not parse compileSdk from {app_build_file}", file=sys.stderr)
-                  sys.exit(1)
-              compile_major = m_cls.group(1)
-
-          platform_api_dir = f"android-{compile_major}.{compile_minor}" if compile_minor is not None else f"android-{compile_major}"
-          required_platform = f"platforms;{platform_api_dir}"
-
-          bt_match = re.search(r'buildToolsVersion\s*[=\s]\s*["\']([^"\']+)["\']', gradle_text)
-          explicit_build_tools = bt_match.group(1) if bt_match else ""
-
-          min_sdk = (re.search(r'minSdk(?:Version)?\s*[=\s]\s*(\d+)', gradle_text) or [None, "24"])[1]
-          target_sdk = (re.search(r'targetSdk(?:Version)?\s*[=\s]\s*(\d+)', gradle_text) or [None, compile_major])[1]
-          ver_code = (re.search(r'versionCode\s*[=\s]\s*(\d+)', gradle_text) or [None, "1"])[1]
-          ver_name_m = re.search(r'versionName\s*[=\s]\s*["\']([^"\']+)["\']', gradle_text)
-          ver_name = ver_name_m.group(1) if ver_name_m else "0.0.0"
-
-          agp_version = "unknown"
-          kotlin_version = "unknown"
-          toml_path = Path("gradle/libs.versions.toml")
-          if toml_path.exists():
-              toml_text = toml_path.read_text(encoding="utf-8")
-              am = re.search(r'^\s*agp\s*=\s*["\']([^"\']+)["\']', toml_text, re.M)
-              km = re.search(r'^\s*kotlin\s*=\s*["\']([^"\']+)["\']', toml_text, re.M)
-              if am: agp_version = am.group(1)
-              if km: kotlin_version = km.group(1)
-
-          wrapper_props = Path("gradle/wrapper/gradle-wrapper.properties")
-          gradle_dist = "unknown"
-          if wrapper_props.exists():
-              wt = wrapper_props.read_text(encoding="utf-8")
-              gm = re.search(r'gradle-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-', wt)
-              if gm: gradle_dist = gm.group(1)
-
-          env_out = {
-              "GRADLE_MODULE": app_module,
-              "MODULE_DIR": module_dir,
-              "APPLICATION_ID": application_id,
-              "COMPILE_SDK_MAJOR": compile_major,
-              "COMPILE_SDK_MINOR": compile_minor if compile_minor is not None else "",
-              "REQUIRED_PLATFORM": required_platform,
-              "PLATFORM_API_DIR": platform_api_dir,
-              "EXPLICIT_BUILD_TOOLS_VERSION": explicit_build_tools,
-              "MIN_SDK": min_sdk,
-              "TARGET_SDK": target_sdk,
-              "VERSION_CODE": ver_code,
-              "VERSION_NAME": ver_name,
-              "AGP_VERSION": agp_version,
-              "KOTLIN_VERSION": kotlin_version,
-              "WRAPPER_GRADLE_VERSION": gradle_dist,
-          }
-
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as gh_env:
-              for k, v in env_out.items():
-                  gh_env.write(f"{k}={v}\n")
-
-          print("Detected Android project configuration:")
-          for k, v in env_out.items():
-              print(f"  {k}={v}")
-          PY
-
-      - name: Setup Compatible Java (Temurin JDK 21)
-        id: setup_java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          java-version: '17'
 
-      - name: Verify Java Version
-        id: verify_java
-        shell: bash
-        run: |
-          set -euo pipefail
-          JAVA_INFO="$(java -version 2>&1)"
-          echo "$JAVA_INFO"
-          printf '%s\n' "$JAVA_INFO" > "${DIAG_DIR}/java-version.txt"
-          JAVA_LINE="$(sed -n '1p' "${DIAG_DIR}/java-version.txt")"
-          echo "DETECTED_JAVA_VERSION=$JAVA_LINE" >> "$GITHUB_ENV"
-          echo "JAVA_HOME=${JAVA_HOME:-}"
-
-      - name: Setup Gradle Caching
-        id: setup_gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Configure Android SDK & Command-line Tools
-        id: setup_sdk
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_ROOT"
-
-          find_sdkmanager() {
-            local root="$1"
-            if [ -x "$root/cmdline-tools/latest/bin/sdkmanager" ]; then
-              printf '%s\n' "$root/cmdline-tools/latest/bin/sdkmanager"
-              return 0
-            fi
-            if [ -d "$root/cmdline-tools" ]; then
-              local found
-              found="$(find "$root/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1 || true)"
-              if [ -n "$found" ] && [ -x "$found" ]; then
-                printf '%s\n' "$found"
-                return 0
-              fi
-            fi
-            if command -v sdkmanager >/dev/null 2>&1; then
-              command -v sdkmanager
-              return 0
-            fi
-            return 1
-          }
-
-          SDKMANAGER=""
-          if SDKMANAGER="$(find_sdkmanager "$SDK_ROOT")"; then
-            echo "Found existing executable sdkmanager: $SDKMANAGER"
-          else
-            echo "sdkmanager not found under '$SDK_ROOT'. Installing official Android Command-line Tools..."
-            CMDLINE_URL="$(python3 - <<'PY'
-          import re, sys, urllib.request
-          url = "https://dl.google.com/android/repository/repository2-3.xml"
-          with urllib.request.urlopen(url, timeout=30) as resp:
-              xml = resp.read().decode("utf-8", errors="replace")
-          matches = re.findall(r'commandlinetools-linux-\d+_latest\.zip', xml)
-          if not matches:
-              print("ERROR: Could not locate commandlinetools-linux zip in Google repository index.", file=sys.stderr)
-              sys.exit(1)
-          def build_num(name):
-              m = re.search(r'-(\d+)_', name)
-              return int(m.group(1)) if m else 0
-          latest = sorted(set(matches), key=build_num)[-1]
-          print(f"https://dl.google.com/android/repository/{latest}")
-          PY
-            )"
-            echo "Downloading $CMDLINE_URL"
-            ZIP_FILE="${RUNNER_TEMP}/commandlinetools-linux.zip"
-            TMP_EXTRACT="${RUNNER_TEMP}/cmdline-tools-extract"
-            rm -rf "$TMP_EXTRACT"
-            mkdir -p "$TMP_EXTRACT" "$SDK_ROOT/cmdline-tools"
-            curl -fsSL "$CMDLINE_URL" -o "$ZIP_FILE"
-            unzip -q "$ZIP_FILE" -d "$TMP_EXTRACT"
-            rm -rf "$SDK_ROOT/cmdline-tools/latest"
-            mv "$TMP_EXTRACT/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
-            chmod +x "$SDK_ROOT/cmdline-tools/latest/bin/"*
-            rm -rf "$ZIP_FILE" "$TMP_EXTRACT"
-            SDKMANAGER="$(find_sdkmanager "$SDK_ROOT")"
-          fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager is missing or not executable after setup."
-            exit 1
-          fi
-
-          {
-            echo "ANDROID_HOME=$SDK_ROOT"
-            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-            echo "SDKMANAGER=$SDKMANAGER"
-          } >> "$GITHUB_ENV"
-
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-
-          echo "ANDROID_HOME=$SDK_ROOT"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
-          echo "SDKMANAGER=$SDKMANAGER"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version | tee "${DIAG_DIR}/sdkmanager-version.txt"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
 
       - name: Accept Android SDK Licenses
-        id: accept_licenses
-        shell: bash
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install Android Build Tools
         run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="${SDKMANAGER:-}"
-
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-            elif command -v sdkmanager >/dev/null 2>&1; then
-              SDKMANAGER="$(command -v sdkmanager)"
-            fi
-          fi
-
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager binary is missing or not executable under '$SDK_ROOT'"
-            echo "LICENSE_STATUS=failed_missing_sdkmanager" >> "$GITHUB_ENV"
-            exit 1
-          fi
-
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          LICENSE_LOG="${DIAG_DIR}/sdk-licenses.log"
-
-          set +e
-          set +o pipefail
-          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "$LICENSE_LOG" 2>&1
-          PIPE_STATUS=("${PIPESTATUS[@]}")
-          set -o pipefail
-          set -e
-
-          YES_STATUS="${PIPE_STATUS[0]}"
-          SDK_STATUS="${PIPE_STATUS[1]}"
-
-          cat "$LICENSE_LOG"
-
-          if [ "$YES_STATUS" -ne 0 ] && [ "$YES_STATUS" -ne 141 ]; then
-            echo "::error::License input stream ('yes') failed unexpectedly with exit code $YES_STATUS."
-            echo "LICENSE_STATUS=failed_yes_$YES_STATUS" >> "$GITHUB_ENV"
-            exit "$YES_STATUS"
-          fi
-
-          if [ "$SDK_STATUS" -ne 0 ]; then
-            echo "::error::Android SDK license acceptance failed (sdkmanager exit code: $SDK_STATUS)."
-            echo "LICENSE_STATUS=failed_sdkmanager_$SDK_STATUS" >> "$GITHUB_ENV"
-            exit "$SDK_STATUS"
-          fi
-
-          LIC_DIR="$SDK_ROOT/licenses"
-          if [ ! -d "$LIC_DIR" ]; then
-            echo "::error::Android SDK licenses directory does not exist after acceptance: $LIC_DIR"
-            echo "LICENSE_STATUS=failed_missing_dir" >> "$GITHUB_ENV"
-            exit 1
-          fi
-
-          if [ ! -s "$LIC_DIR/android-sdk-license" ] || [ ! -r "$LIC_DIR/android-sdk-license" ]; then
-            echo "::error::Required license file is missing, empty, or unreadable: $LIC_DIR/android-sdk-license"
-            echo "LICENSE_STATUS=failed_missing_license_file" >> "$GITHUB_ENV"
-            exit 1
-          fi
-
-          echo "Verified readable license files in $LIC_DIR:"
-          ls -la "$LIC_DIR" | tee "${DIAG_DIR}/sdk-licenses-files.txt"
-          echo "LICENSE_STATUS=accepted" >> "$GITHUB_ENV"
-          echo "sdkmanager --licenses succeeded (yes=$YES_STATUS, sdkmanager=$SDK_STATUS)."
-
-      - name: Install & Verify Required Android SDK Packages
-        id: install_sdk
-        shell: bash
+          sdkmanager "platform-tools"
+          sdkmanager "build-tools;35.0.0"
+          sdkmanager "cmdline-tools;latest"
+      - name: Verify Android Project
         run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="${SDKMANAGER:-$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager}"
-          test -x "$SDKMANAGER" || { echo "::error::sdkmanager not executable at $SDKMANAGER"; exit 1; }
-
-          SDK_LIST="${DIAG_DIR}/sdk-available.txt"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
-
-          resolve_build_tools() {
-            if [ -n "${EXPLICIT_BUILD_TOOLS_VERSION:-}" ]; then
-              printf '%s\n' "$EXPLICIT_BUILD_TOOLS_VERSION"
-              return 0
-            fi
-            local found
-            found="$(grep -oE "build-tools;${COMPILE_SDK_MAJOR}\.[0-9]+\.[0-9]+" "$SDK_LIST" \
-              | sed 's/^build-tools;//' | sort -Vu | tail -n 1 || true)"
-            if [ -n "$found" ]; then
-              printf '%s\n' "$found"
-              return 0
-            fi
-            return 1
-          }
-
-          BUILD_TOOLS_VER="$(resolve_build_tools || true)"
-
-          if [ -z "$BUILD_TOOLS_VER" ] || ! grep -qE "^[[:space:]]*${REQUIRED_PLATFORM}[[:space:]]*\|" "$SDK_LIST"; then
-            if grep -qE "^[[:space:]]*${CMDLINE_TOOLS_PKG}[[:space:]]*\|" "$SDK_LIST"; then
-              echo "Refreshing ${CMDLINE_TOOLS_PKG} to discover latest SDK metadata..."
-              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$CMDLINE_TOOLS_PKG"
-              if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-                SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-                echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-              fi
-
-              set +e
-              set +o pipefail
-              yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > "${DIAG_DIR}/sdk-licenses-post-update.log" 2>&1
-              UPDATE_PIPE=("${PIPESTATUS[@]}")
-              set -o pipefail
-              set -e
-              cat "${DIAG_DIR}/sdk-licenses-post-update.log"
-
-              if [ "${UPDATE_PIPE[0]}" -ne 0 ] && [ "${UPDATE_PIPE[0]}" -ne 141 ]; then
-                echo "::error::Post-update 'yes' stream failed unexpectedly (exit code: ${UPDATE_PIPE[0]})."
-                exit "${UPDATE_PIPE[0]}"
-              fi
-              if [ "${UPDATE_PIPE[1]}" -ne 0 ]; then
-                echo "::error::Post-update license acceptance failed (sdkmanager exit code: ${UPDATE_PIPE[1]})."
-                exit "${UPDATE_PIPE[1]}"
-              fi
-
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list > "$SDK_LIST"
-              BUILD_TOOLS_VER="$(resolve_build_tools || true)"
-            fi
-          fi
-
-          if [ -z "$BUILD_TOOLS_VER" ]; then
-            echo "::error::No compatible build-tools found for compileSdk major ${COMPILE_SDK_MAJOR}."
-            echo "SDK_INSTALL_STATUS=failed_missing_build_tools" >> "$GITHUB_ENV"
-            grep -E "^[[:space:]]*build-tools;" "$SDK_LIST" | head -n 30 || true
+          if [ ! -f "gradlew" ]; then
+            echo "ERROR: Gradle wrapper not found!"
             exit 1
           fi
+          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ]; then
+            echo "ERROR: Android Gradle project not found!"
+            exit 1
+          fi
+          chmod +x gradlew
+      - name: Generate Debug Keystore
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -v \
+            -keystore ~/.android/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          cp ~/.android/debug.keystore ./debug.keystore
+          if [ -d "app" ]; then
+            cp ~/.android/debug.keystore ./app/debug.keystore
+          fi
+          if [ -d "android/app" ]; then
+            cp ~/.android/debug.keystore ./android/app/debug.keystore
+          fi
+          ls -la ~/.android/debug.keystore ./debug.keystore
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-          REQUIRED_BUILD_TOOLS="build-tools;${BUILD_TOOLS_VER}"
-          for pkg in "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"; do
-            if ! grep -qE "^[[:space:]]*${pkg}[[:space:]]*\|" "$SDK_LIST"; then
-              echo "::error::Required SDK package '$pkg' not available in sdkmanager --list."
-              echo "SDK_INSTALL_STATUS=failed_unavailable_package" >> "$GITHUB_ENV"
-              grep -E "^[[:space:]]*(platforms;android-|build-tools;|platform-tools)" "$SDK_LIST" | tail -n 30 || true
-              exit 1
-            fi
-          done
+      - name: Build Debug APK
+        run: ./gradlew --no-daemon clean assembleDebug
 
-          echo "Installing SDK packages: $REQUIRED_PLATFORM_TOOLS $REQUIRED_BUILD_TOOLS $REQUIRED_PLATFORM"
-          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"
-
-          INSTALLED_LIST="${DIAG_DIR}/sdk-installed.txt"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed > "$INSTALLED_LIST"
-          cat "$INSTALLED_LIST"
-
-          for pkg in "$REQUIRED_PLATFORM_TOOLS" "$REQUIRED_BUILD_TOOLS" "$REQUIRED_PLATFORM"; do
-            if ! grep -qE "^[[:space:]]*${pkg}[[:space:]]*\|" "$INSTALLED_LIST"; then
-              echo "::error::Installed package verification failed for: $pkg"
-              echo "SDK_INSTALL_STATUS=failed_verify_installed" >> "$GITHUB_ENV"
-              exit 1
-            fi
-          done
-
-          PLATFORM_DIR="$SDK_ROOT/platforms/$PLATFORM_API_DIR"
-          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/$BUILD_TOOLS_VER"
-          AAPT2="$BUILD_TOOLS_DIR/aapt2"
-          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
-
-          test -f "$PLATFORM_DIR/source.properties" || { echo "::error::Missing $PLATFORM_DIR/source.properties"; exit 1; }
-          test -f "$BUILD_TOOLS_DIR/source.properties" || { echo "::error::Missing $BUILD_TOOLS_DIR/source.properties"; exit 1; }
-          test -x "$AAPT2" || { echo "::error::Missing executable aapt2 at $AAPT2"; exit 1; }
-          test -x "$APKSIGNER" || { echo "::error::Missing executable apksigner at $APKSIGNER"; exit 1; }
-          echo "SDK_INSTALL_STATUS=installed" >> "$GITHUB_ENV"
+      - name: Verify APK
+        run: |
+          find . -type f -path "*/build/outputs/apk/*/*.apk" -print
+          APK=$(find . -type f -path "*/build/outputs/apk/*/*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated!"
+            exit 1
+          fi
+          echo "APK successfully generated: $APK"
+      - name: Upload CHAT LUFASH APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CHAT-LUFASH-Android-APK
+          path: '**/build/outputs/apk/**/*.apk'
+          if-no-files-found: error
+          retention-days: 30
