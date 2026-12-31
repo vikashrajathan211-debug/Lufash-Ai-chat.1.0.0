@@ -738,14 +738,6 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
 
-                // Auto-generate clean conversation title in parallel for new chats
-                if (isNewConversation && saveHistory && prompt.isNotBlank()) {
-                    launch {
-                        val generatedTitle = streamingManager.generateConversationTitle(prompt)
-                        conversationRepo.renameNormalConversation(session, convId, generatedTitle)
-                    }
-                }
-
                 val normalOwnerId = sessionManager.resolveMemoryOwnerId(session, AiMode.NORMAL)
                 val isGuest = session !is UserSession.Authenticated
                 val memEnabled = normalMemoryEnabled.value
@@ -835,6 +827,12 @@ class MainViewModel @JvmOverloads constructor(
                 if (saveHistory) {
                     conversationRepo.saveNormalMessage(session, finalAssistantMsg)
                     conversationRepo.updateNormalPreview(session, convId, finalContent)
+                    if (isNewConversation && prompt.isNotBlank()) {
+                        launch {
+                            val generatedTitle = streamingManager.generateConversationTitle(prompt)
+                            conversationRepo.renameNormalConversation(session, convId, generatedTitle)
+                        }
+                    }
                     if (memEnabled) {
                         val updatedHistory = historySnapshot + userMsg + finalAssistantMsg
                         launch {

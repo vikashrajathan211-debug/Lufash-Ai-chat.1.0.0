@@ -91,6 +91,14 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("VOICE_BACKEND_URL")
+  ignoreList.add("ALLOWED_ORIGINS")
+  ignoreList.add("CHAT_LUFASH_AUTH_SECRET")
+  ignoreList.add("FIREBASE_PROJECT_ID")
+  ignoreList.add("OPENAI_API_KEY")
+  ignoreList.add("OPENAI_REALTIME_MODEL")
+  ignoreList.add("OPENAI_TTS_MODEL")
+  ignoreList.add("RATE_LIMIT_PER_MIN")
+  ignoreList.add("SESSION_TTL_SECONDS")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

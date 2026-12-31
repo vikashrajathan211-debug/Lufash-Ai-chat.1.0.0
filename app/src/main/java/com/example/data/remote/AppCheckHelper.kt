@@ -2,12 +2,15 @@ package com.example.data.remote
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -16,14 +19,22 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+private const val PROBE_CACHE_TTL_MS = 30_000L
 
 private val providerInstalled = AtomicBoolean(false)
+private val probeMutex = Mutex()
 
 @Volatile
 private var activeProviderName: String = "uninitialized"
 
 @Volatile
 private var initializationError: String? = null
+
+@Volatile
+private var lastProbeResult: AppCheckTokenDiagnostic? = null
+
+@Volatile
+private var lastProbeElapsedMs: Long = 0L
 
 data class AppCheckTokenDiagnostic(
     val providerName: String,
@@ -61,6 +72,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
+                // Clear any cached failed probe so the new debug token can be tested cleanly.
+                lastProbeResult = null
+                lastProbeElapsedMs = 0L
                 Log.d(TAG, "App Check debug secret loaded from launch intent.")
             } else {
                 Log.w(
@@ -112,6 +126,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
 /**
  * Probes App Check token acquisition strictly for diagnostics without logging or returning the raw token.
+ * Coalesces concurrent calls and caches the recent result to avoid rate-limiting the App Check endpoint.
  */
 suspend fun probeAppCheckTokenStatus(): AppCheckTokenDiagnostic {
     val initErr = initializationError
@@ -124,28 +139,40 @@ suspend fun probeAppCheckTokenStatus(): AppCheckTokenDiagnostic {
         )
     }
 
-    return try {
-        val result = FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
-        val hasToken = result.token.isNotBlank()
-        AppCheckTokenDiagnostic(
-            providerName = activeProviderName,
-            isInitialized = true,
-            tokenAcquired = hasToken,
-            detail = if (hasToken) {
-                "App Check token acquired via $activeProviderName."
-            } else {
-                "App Check returned an empty token via $activeProviderName."
-            }
-        )
-    } catch (e: Exception) {
-        val reason = "${e::class.java.simpleName}: ${sanitizeDiagnostic(e.message)}"
-        Log.e(TAG, "App Check token probe failed ($activeProviderName): $reason")
-        AppCheckTokenDiagnostic(
-            providerName = activeProviderName,
-            isInitialized = true,
-            tokenAcquired = false,
-            detail = reason
-        )
+    return probeMutex.withLock {
+        val now = SystemClock.elapsedRealtime()
+        val cached = lastProbeResult
+        if (cached != null && now - lastProbeElapsedMs < PROBE_CACHE_TTL_MS) {
+            return@withLock cached
+        }
+
+        val fresh = try {
+            val result = FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+            val hasToken = result.token.isNotBlank()
+            AppCheckTokenDiagnostic(
+                providerName = activeProviderName,
+                isInitialized = true,
+                tokenAcquired = hasToken,
+                detail = if (hasToken) {
+                    "App Check token acquired via $activeProviderName."
+                } else {
+                    "App Check returned an empty token via $activeProviderName."
+                }
+            )
+        } catch (e: Exception) {
+            val reason = "${e::class.java.simpleName}: ${sanitizeDiagnostic(e.message)}"
+            Log.e(TAG, "App Check token probe failed ($activeProviderName): $reason")
+            AppCheckTokenDiagnostic(
+                providerName = activeProviderName,
+                isInitialized = true,
+                tokenAcquired = false,
+                detail = reason
+            )
+        }
+
+        lastProbeResult = fresh
+        lastProbeElapsedMs = now
+        fresh
     }
 }
 
