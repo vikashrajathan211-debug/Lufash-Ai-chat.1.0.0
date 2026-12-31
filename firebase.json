@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-chatlufa-1dea1800-d3f8-445e-9d9c-7b75c0dff1b4",
+      "database": "ai-studio-android-lufashai-9555e46b-2e84-4735-98d7-6cb708e930a8",
       "rules": "firestore.rules"
     }
   ],

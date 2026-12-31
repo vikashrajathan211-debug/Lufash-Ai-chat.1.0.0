@@ -2,35 +2,40 @@
 
 **Generated:** 2026-12-31  
 **Project Root:** CHAT LUFASH Android App (`com.aistudio.chatlufash.kqvmnr`, namespace `com.example`)  
-**Firebase Project ID (from `app/google-services.json`):** `gen-lang-client-0240932532`  
-**Firestore Database ID:** `ai-studio-android-chatlufa-1dea1800-d3f8-445e-9d9c-7b75c0dff1b4`  
-**Report Purpose:** Complete inspection of the real AI Logic, Firebase AI Logic, App Check, Auth, streaming, voice, and backend configuration to diagnose AI request failures.
+**Firestore Database ID (from `firebase_applet_config.xml`):** `ai-studio-android-chatlufa-1dea1800-d3f8-445e-9d9c-7b75c0dff1b4`  
+**`app/google-services.json` Status:** **MISSING on disk** (not present in workspace root or `app/`)  
+**Report Purpose:** Complete read-only inspection of the current real AI Logic, Firebase AI Logic, App Check, Auth, streaming, voice, and backend configuration to diagnose why CHAT LUFASH can fail to build or process AI requests.
 
-> **Read-only guarantee:** No existing project source files were modified, deleted, rewritten, or replaced during this collection. Only `AI_LOGIC_DIAGNOSTIC_REPORT.md` and `CHAT_LUFASH_AI_LOGIC_DIAGNOSTIC.zip` were created.  
-> **Security guarantee:** Sensitive values (`api_key`, `oauth_client[].client_id`, `recaptcha_site_key`) were redacted in the copies placed inside the ZIP archive. No keystore files, private keys, passwords, tokens, or `.env` files are included.
+> **Read-only guarantee:** No existing application source, Gradle, manifest, or configuration files were modified, deleted, rewritten, or replaced during this collection. Only `AI_LOGIC_DIAGNOSTIC_REPORT.md` and `CHAT_LUFASH_AI_LOGIC_DIAGNOSTIC.zip` were updated as requested.  
+> **Security guarantee:** `recaptcha_site_key` in the archived copy of `app/src/main/res/values/firebase_applet_config.xml` is redacted. No keystore files (`debug.keystore`, `debug.keystore.base64`), private keys, passwords, access tokens, or `.env` files are included in the archive.
 
 ---
 
-## 1. Executive Summary of Root-Cause Findings
+## 1. Executive Summary of Root-Cause Findings (Current Workspace State)
 
-Based on direct inspection of the actual codebase and environment configuration, here are the most likely reasons CHAT LUFASH can fail to process AI requests (ranked by severity):
+Based on direct inspection and live build/test verification of the **current** project files on disk:
 
 | Severity | Finding | Evidence | Impact |
 | :--- | :--- | :--- | :--- |
-| **CRITICAL** | **Debug signing SHA-1 mismatch between `debug.keystore` and `app/google-services.json`** | Container `debug.keystore` SHA-1 is `ED:F5:59:8D:A0:EF:0F:D0:F7:C5:9C:23:B0:4E:EF:21:EB:EC:2B:85`, whereas `app/google-services.json` registers `0daaf0717238b40daf51b28c5701b129934a836b`. | Google Sign-In (`CredentialManager`) and Firebase Auth/App Check bindings generated for the original repository's keystore do not match this environment's APK signature. |
-| **CRITICAL** | **Firebase AI Logic & App Check backend provisioning / debug token risk** | In `DEBUG` builds, `AppCheckHelper.kt` installs `DebugAppCheckProviderFactory`. It relies on either a launch Intent extra `FIREBASE_APPCHECK_DEBUG_TOKEN` or a pre-registered device debug token in Firebase Console for `gen-lang-client-0240932532`. | If the app runs on a new emulator/device without the matching debug token registered (or if `"ai_logic"` was not provisioned for this environment), **every** `Firebase.ai` call (chat and Gemini TTS) fails with **HTTP 403 / App Check attestation error**. |
-| **CRITICAL** | **Live Voice WebRTC backend unconfigured (`.env` missing, `VOICE_BACKEND_URL=""`)** | `.env` does not exist in workspace root; `.env.example` has empty values for all 9 variables; `BuildConfig.VOICE_BACKEND_URL` evaluates to `""`. | `VoiceRepository.isBackendConfigured()` returns `false`. Both OpenAI Realtime Live Voice (`POST /voice/session`) and Live Voice previews (`POST /voice/preview`) fail immediately as unconfigured. |
-| **HIGH** | **Safety blocks & `ResponseStoppedException` not explicitly inspected** | Zero references to `ResponseStoppedException`, `blockReason`, or `finishReason` exist in `app/src/`. | If Gemini blocks a prompt (e.g., mature/romantic GF Mode or Normal Chat 18+ prompts) or truncates due to `maxOutputTokens`, `AIEngine.kt` reports a generic `"returned an empty response"` instead of the true cause. |
-| **HIGH** | **`NET_CAPABILITY_VALIDATED` gate can trigger false `OFFLINE` failures** | `AIEngine.isNetworkAvailable()` requires both `NET_CAPABILITY_INTERNET` AND `NET_CAPABILITY_VALIDATED`. (`GeminiExpressiveVoiceEngine.isNetworkAvailable()` does *not* require `VALIDATED`.) | Emulators, VPNs, proxies, or captive networks can fail immediately with `AiErrorType.OFFLINE` ("No internet connection") even when HTTPS to Firebase succeeds. |
-| **HIGH** | **Local quota consumed *before* AI request executes** | `StreamingResponseManager.executeStream()` calls `sessionManager.checkAndConsumeQuota(...)` at line 49 before `contextManager.prepareContext()` and `aiEngine.streamResponse()`. | Every failed attempt (403 App Check, offline, timeout, unsupported file) permanently consumes user hourly/daily quota (`30/hr, 120/day` guest; `60/hr, 300/day` registered). |
-| **MEDIUM** | **Guest users cannot authenticate against `voice-session-server`** | `LiveVoiceViewModel.fetchFirebaseIdTokenOrNull()` returns `null` when signed out (Guest mode). `server.mjs` rejects missing credentials with HTTP `401`. | Even after deploying `backend/voice-session-server` with `FIREBASE_PROJECT_ID`, Guest users receive HTTP `401` unless signed in with Google or using `CHAT_LUFASH_AUTH_SECRET` (which the Android client does not send). |
-| **MEDIUM** | **Excessive cumulative timeout budget & per-request model instantiation** | `AIEngine.kt` bumps `primaryTimeoutMs` to `>= 90_000L` for `HIGH`/`MEDIUM` thinking or media, plus `fallbackTimeoutMs = 45_000L` (up to **135s** total). `createModel()` also constructs a new `GenerativeModel` on every request instead of reusing lazy instances. | Requests can hang for 90–135 seconds before surfacing a timeout error. |
-| **MEDIUM** | **Tight `maxOutputTokens = 48` on title generation** | `StreamingResponseManager.generateConversationTitle()` calls `generateText(..., useUtilityModel = true, maxOutputTokens = 48)`. | Because `maxOutputTokens` is shared with thinking tokens, even with `ThinkingLevel.MINIMAL` a `48`-token cap risks truncation/empty responses and falls back to naive prompt prefix titles. |
-| **MEDIUM** | **Error details lost in `MainViewModel` and not persisted when `chatHistoryEnabled = true`** | `StreamEvent.Error` discards `errorType` and `cause` in `MainViewModel.kt`. `handleStreamFailure()` only adds an error bubble to `transientMessages` when `!saveHistory`; persistent chats only flash `uiState.errorMessage`. Also, `firestoreRepo.createConversation` / `saveMessage` `Result` values are not checked. | Hard to diagnose runtime failures from persisted chat state; Firestore permission/write failures during send are silent. |
-| **MEDIUM** | **Unbounded combined attachment payload size** | `MainViewModel` allows up to 6 pending attachments; `ImageUnderstandingManager` permits PDFs up to `12 MB` each and does not check total combined inline bytes across images + PDFs. | Multiple large attachments can exceed Gemini's 20 MB inline media limit and trigger HTTP `413`. |
-| **LOW** | **Substring matching in `AIEngine.isTransientAiFailure()`** | Checks `"400" in combinedLower`, `"401"`, `"403"`, `"404"`, and `"firebasevertexai"` as raw substrings. | Potential false-positive non-retryable classification if an unrelated error message contains those digits. |
-| **LOW** | **Normal Chat 18+ prompt flag coupled to GF Mode toggle** | `ContextManager.kt` line 66 and `MainViewModel.kt` line 574 pass `gfAdultConfirmed` into `NormalChatEngine.buildSystemInstruction()`. | Enabling GF Mode 18+ confirmation also unlocks mature/sensual instruction text in Normal Chat, increasing likelihood of server-side Gemini safety blocks. |
-| **FIXED (Prior Turn)** | **Empty `.env.example` vars broke `BuildConfig.java` generation** | Prior build failed at `:app:compileDebugJavaWithJavac` with `public static final String ALLOWED_ORIGINS = ;` (and `CHAT_LUFASH_AUTH_SECRET`, `OPENAI_API_KEY`). Fixed by adding the 8 server-only env vars to `secrets.ignoreList` in `app/build.gradle.kts`. | Verified fixed: `compile_applet` succeeds cleanly and server-only keys are no longer embedded into Android `BuildConfig`. |
+| **CRITICAL (BUILD BLOCKER)** | **`app/google-services.json` is missing from `app/`** | `os.path.exists("app/google-services.json") == False`. Live `compile_applet` (`:app:compileDebugKotlin`) **failed** with `Unresolved reference 'default_web_client_id'` at `AuthHelper.kt:52` and `AuthHelper.kt:98`. | The app **cannot currently compile** until a valid `app/google-services.json` for `com.aistudio.chatlufash.kqvmnr` is restored/provisioned (the `google-services` Gradle plugin generates `R.string.default_web_client_id` and Firebase options from it). |
+| **CRITICAL** | **Firebase AI Logic & App Check provisioning / signing fingerprint alignment** | Current container `debug.keystore` SHA-1 is `FF:C6:15:4C:3A:16:E9:69:44:A3:07:26:BF:3D:A6:47:C0:24:F4:C9` and SHA-256 is `F3:C0:77:FC:DB:9D:46:2D:26:E4:36:06:8A:B5:71:04:F0:5D:CE:8E:94:BC:26:30:0B:85:F5:D6:02:42:4D:B4`. In `DEBUG` builds, `AppCheckHelper.kt` installs `DebugAppCheckProviderFactory` and relies on `FIREBASE_APPCHECK_DEBUG_TOKEN` launch intent extra (via `onCreate`/`onNewIntent`) or a registered debug token in Firebase Console. | Without matching Firebase registration (`google-services.json` + App Check debug token + enabled AI Logic API), Google Sign-In fails and **every** `Firebase.ai` call (chat and Gemini TTS) fails with **HTTP 403 / App Check attestation error**. |
+| **CRITICAL** | **Live Voice WebRTC backend unconfigured (`VOICE_BACKEND_URL=""`)** | `.env.example` contains 9 empty keys (`ALLOWED_ORIGINS`, `CHAT_LUFASH_AUTH_SECRET`, `FIREBASE_PROJECT_ID`, `OPENAI_API_KEY`, `OPENAI_REALTIME_MODEL`, `OPENAI_TTS_MODEL`, `RATE_LIMIT_PER_MIN`, `SESSION_TTL_SECONDS`, `VOICE_BACKEND_URL`). No persistent populated `.env` file is present in the workspace. | `VoiceRepository.isBackendConfigured()` evaluates to `false`. OpenAI Realtime Live Voice (`POST /voice/session`) and voice previews (`POST /voice/preview`) are unavailable until deployed and configured. |
+| **HIGH** | **Safety blocks & `ResponseStoppedException` not explicitly inspected** | Zero matches for `ResponseStoppedException`, `blockReason`, or `finishReason` in `app/src/main/`. | If Gemini blocks a prompt (safety filter) or truncates due to `maxOutputTokens`, `AIEngine.kt` reports a generic `"returned an empty response"` instead of the actual stop/block reason. |
+| **HIGH** | **`NET_CAPABILITY_VALIDATED` gate can trigger false `OFFLINE` failures** | `AIEngine.kt:73` requires both `NET_CAPABILITY_INTERNET` AND `NET_CAPABILITY_VALIDATED` (unlike `GeminiExpressiveVoiceEngine.kt:63`, which checks only `NET_CAPABILITY_INTERNET`). | Emulators, VPNs, proxies, or captive networks can fail immediately with `AiErrorType.OFFLINE` even when HTTPS to Firebase succeeds. |
+| **HIGH** | **Local quota consumed *before* AI request executes** | `StreamingResponseManager.kt:49` calls `sessionManager.checkAndConsumeQuota(isGuest = isGuest, config = aiEngine.config)` before `contextManager.prepareContext()` and `aiEngine.streamResponse()`. | Every failed request (403 App Check, timeout, unsupported file, empty response) permanently consumes hourly/daily quota (`30/hr, 120/day` guest; `60/hr, 300/day` registered). |
+| **MEDIUM** | **Guest users cannot authenticate against `voice-session-server`** | `LiveVoiceViewModel.fetchFirebaseIdTokenOrNull()` returns `null` when signed out (Guest mode), while `server.mjs` rejects missing credentials with HTTP `401`. | Even with `backend/voice-session-server` deployed, Guest mode receives HTTP `401` unless signed in with Google. |
+| **MEDIUM** | **Excessive cumulative timeout budget & per-request model instantiation** | `AIEngine.kt` sets `primaryTimeoutMs` to `>= 90_000L` for `MEDIUM`/`HIGH` thinking or attached media, plus `fallbackTimeoutMs = 45_000L` (up to **135s** total). `createModel()` constructs a fresh `GenerativeModel` per request. | Requests can hang up to 90–135 seconds before timing out. |
+| **MEDIUM** | **Tight `maxOutputTokens = 48` on conversation title generation** | `StreamingResponseManager.kt:136` calls `generateText(..., useUtilityModel = true, maxOutputTokens = 48)`. | Because `maxOutputTokens` is shared with thinking tokens, even `ThinkingLevel.MINIMAL` risks truncation/empty responses and naive prefix fallbacks. |
+| **MEDIUM** | **Error details lost in `MainViewModel` & unchecked Firestore write results** | `MainViewModel.kt` discards `errorType`/`cause` on `StreamEvent.Error` (lines 799, 991, 1073, 1186, 1901, 2058, 2134, 2229). `firestoreRepo.createConversation` and `firestoreRepo.saveMessage` `Result` return values at lines 724 and 734 are unchecked. | Harder to diagnose runtime errors from UI/state; Firestore write failures during send can fail silently. |
+| **MEDIUM** | **No combined inline attachment size cap** | `ImageUnderstandingManager.kt` enforces `maxPdfBytes = 12 * 1024 * 1024` *per PDF* but does not enforce a total combined payload budget across multiple images + PDFs. | Multiple large attachments can exceed Gemini's 20 MB inline media limit and return HTTP `413`. |
+| **LOW** | **Substring matching in `AIEngine.isTransientAiFailure()`** | Checks `"400"`, `"401"`, `"403"`, `"404"`, and `"firebasevertexai"` as raw substrings across exception messages (`AIEngine.kt:444-448`). | Can produce false-positive non-retryable classification if unrelated text contains those digits. |
+| **LOW** | **Normal Chat 18+ prompt flag coupled to `gfAdultConfirmed`** | `ContextManager.kt:66` passes `gfAdultConfirmed` into `NormalChatEngine.buildSystemInstruction()`. | Confirming 18+ in GF Mode also alters Normal Chat instructions, increasing potential Gemini safety blocks. |
+
+### Recent Improvements Observed on Disk (vs. Prior Snapshot)
+- `MainActivity.kt` now overrides `onNewIntent(intent)` to re-invoke `configureAppCheck(this, intent)` when a new launch intent arrives carrying `FIREBASE_APPCHECK_DEBUG_TOKEN`.
+- `AppCheckHelper.kt` now caches and coalesces `probeAppCheckTokenStatus()` calls using a `Mutex` and `PROBE_CACHE_TTL_MS = 30_000L` (cleared whenever a new debug token is loaded via intent) to avoid rate-limiting the App Check endpoint.
+- `MainViewModel.kt` now triggers `streamingManager.generateConversationTitle(prompt)` **after** saving the assistant message instead of firing it in parallel with the primary stream, reducing concurrent App Check / Gemini requests on the first turn.
+- `app/build.gradle.kts` already includes all 8 server-only `.env` keys plus `FIREBASE_APPCHECK_DEBUG_TOKEN` and `VOICE_BACKEND_URL` in `secrets.ignoreList`, exposing `VOICE_BACKEND_URL` as a quoted `buildConfigField`.
 
 ---
 
@@ -39,55 +44,45 @@ Based on direct inspection of the actual codebase and environment configuration,
 CHAT LUFASH contains **three** distinct AI subsystems:
 
 1. **Text & Multimodal Chat (Firebase AI Logic / Gemini)**
-   - **SDK:** `com.google.firebase:firebase-ai` via Firebase BoM `35.1.0` (no `GEMINI_API_KEY` used; secured by Firebase App Check).
-   - **Two strictly isolated chat modes:**
-     - **Normal Chat** (`AiMode.NORMAL`, `NormalChatEngine`): Guest chats stored in Room (`chat_lufash_guest.db`); Google-signed-in chats stored in Firestore (`users/{uid}/conversations/{convId}/messages/{msgId}`).
-     - **GF Mode** (`AiMode.GF`, `GFChatEngine`): Always stored locally in dedicated Room DB (`chat_lufash_gf.db`) with isolated memory (`chat_lufash_memory.db` keyed by `(mode, ownerId)`).
-   - **Orchestration classes (`app/src/main/java/com/example/ai/`):**
-     - `AiConfig.kt`: Central configuration (`AiModelConfig`), error taxonomy (`AiErrorType`), `StreamEvent` sealed interface, DTOs.
-     - `ReasoningPipeline.kt`: Deterministic pre-flight analyzer (detects language/script: English/Hindi/Hinglish, intent, tone, complexity, strategy, `ThinkingLevel`, `maxOutputTokens`).
-     - `ContextManager.kt`: Sliding window history builder (enforces strict user/model alternation & merges consecutive same-role turns), injects reasoning directive, summary, mode-isolated memory, and processes multimodal attachments via `ImageUnderstandingManager`.
-     - `MemoryManager.kt`: Room DB (`chat_lufash_memory.db`) for user-approved memories & conversation summaries (uses `aiEngine.generateText(useUtilityModel = true)` to summarize older turns).
-     - `ImageUnderstandingManager.kt`: Scales images (`maxImageDimension = 1280`, applies EXIF orientation), reads PDFs inline (`maxPdfBytes = 12 MB`), extracts DOCX XML text (`maxTextChars = 24_000`), and reads text/code files.
-     - `UserSessionManager.kt`: Resolves owner IDs and enforces local hourly/daily rate limits persisted in DataStore (`chat_lufash_prefs`).
-     - `StreamingResponseManager.kt`: Cold `Flow<StreamEvent>` runner wrapping offline check → local quota check → context prep → `aiEngine.streamResponse()`. Also runs `generateConversationTitle()`.
-     - `AIEngine.kt` (`FirebaseAIEngine`): Actual `Firebase.ai.generativeModel(...)` execution, streaming, transient retry/failover, exception cause-chain unwrapping, and App Check diagnostic probing.
-     - `ConversationRepository.kt`: Storage facade routing Normal Chat (Room or Firestore) vs GF Mode (Room).
+   - **SDK:** `com.google.firebase:firebase-ai` via Firebase BoM `35.1.0` (secured via Firebase App Check; no `GEMINI_API_KEY` used).
+   - **Two isolated chat modes:**
+     - **Normal Chat** (`AiMode.NORMAL`, `NormalChatEngine`): Guest chats in Room (`chat_lufash_guest.db`); authenticated Google chats in Firestore (`users/{uid}/conversations/{convId}/messages/{msgId}`).
+     - **GF Mode** (`AiMode.GF`, `GFChatEngine`): Always local in dedicated Room DB (`chat_lufash_gf.db`) with isolated memory (`chat_lufash_memory.db` keyed by `(mode, ownerId)`).
+   - **Core orchestration (`app/src/main/java/com/example/ai/`):**
+     - `AiConfig.kt`: `AiModelConfig`, `AiErrorType`, `AiBrainException`, `StreamEvent`, DTOs.
+     - `ReasoningPipeline.kt`: Deterministic pre-flight analyzer (language/script detection, intent, tone, complexity, strategy, `ThinkingLevel`, `maxOutputTokens`).
+     - `ContextManager.kt`: Windowed history builder (strict user/model alternation, consecutive turn merging), reasoning directive injection, summary/memory injection, multimodal prep via `ImageUnderstandingManager`.
+     - `MemoryManager.kt`: Room DB (`chat_lufash_memory.db`) for approved memories and conversation summaries (uses `aiEngine.generateText(useUtilityModel = true)`).
+     - `ImageUnderstandingManager.kt`: EXIF-aware bitmap scaling (`maxImageDimension = 1280`), PDF inline bytes (`maxPdfBytes = 12 MB`), DOCX XML extraction & text/code files (`maxTextChars = 24_000`).
+     - `UserSessionManager.kt`: Session owner resolution and DataStore-backed hourly/daily rate limits.
+     - `StreamingResponseManager.kt`: Cold `Flow<StreamEvent>` pipeline wrapping network check → quota check → context prep → `aiEngine.streamResponse()`, plus `generateConversationTitle()`.
+     - `AIEngine.kt` (`FirebaseAIEngine`): `Firebase.ai.generativeModel(...)` execution, streaming, bounded retry/failover, exception cause-chain unwrapping, and App Check diagnostic probing.
+     - `ConversationRepository.kt`: Facade routing Normal Chat (Room/Firestore) vs GF Mode (Room).
 
 2. **Expressive Cloud TTS (`app/src/main/java/com/example/voice/`)**
-   - `GeminiExpressiveVoiceEngine.kt`: Calls `Firebase.ai.generativeModel(modelName = "gemini-3.1-flash-tts-preview")` with `@OptIn(PublicPreviewAPI::class)`, `ResponseModality.AUDIO`, and voice `"Kore"`. Streams PCM audio to Android `AudioTrack`. Also falls back to device Android `TextToSpeech` only when user toggles `useDeviceTts`.
-   - `SpeechTextNormalizer.kt`: Cleans Markdown, normalizes dates/abbreviations, detects Hindi/Hinglish/English and emotion, chunks text (`maxChunkChars = 420`), builds TTS delivery prompt.
-   - `VoiceController.kt`: Coordinates `SpeechRecognizer` (STT), `GeminiExpressiveVoiceEngine`, device `TextToSpeech`, and `AudioTrack` replay/pause/resume/stop.
+   - `GeminiExpressiveVoiceEngine.kt`: Calls `Firebase.ai.generativeModel(modelName = "gemini-3.1-flash-tts-preview")` with `@OptIn(PublicPreviewAPI::class)`, `ResponseModality.AUDIO`, voice `"Kore"`, streaming PCM into `AudioTrack` (25s chunk timeout, 2 attempts). Optional device `TextToSpeech` fallback toggle.
+   - `SpeechTextNormalizer.kt`: Markdown cleanup, language/emotion detection, chunking, TTS prompt builder.
+   - `VoiceController.kt`: Coordinates `SpeechRecognizer` (STT), `GeminiExpressiveVoiceEngine`, Android `TextToSpeech`, and `AudioTrack` playback controls.
 
 3. **Realtime WebRTC Live Voice (OpenAI Realtime API + Node.js Backend)**
-   - **Android (`app/src/main/java/com/example/voice/live/`):**
-     - `VoiceRepository.kt`: Calls `POST {VOICE_BACKEND_URL}/voice/session` and `POST {VOICE_BACKEND_URL}/voice/preview`, then exchanges WebRTC SDP offer directly with `https://api.openai.com/v1/realtime/calls`.
-     - `LiveVoiceManager.kt`: WebRTC (`io.getstream:stream-webrtc-android:1.3.10`) `PeerConnection`, `AudioTrack`, `oai-events` DataChannel, server VAD, interruption (`response.cancel` + `output_audio_buffer.clear`), reconnect logic (max 2 retries).
-     - `RealtimeEventParser.kt`: Strict JSON event parser/builder for OpenAI Realtime events.
-     - `LiveVoiceViewModel.kt`, `AudioDeviceManager.kt`, `VoicePermissionManager.kt`, `LiveVoiceModels.kt`.
-   - **Backend (`backend/voice-session-server/`):**
-     - Zero-dependency Node.js (`>=20`) HTTP server (`server.mjs`) exposing `GET /health`, `POST /voice/session`, and `POST /voice/preview`.
-     - Verifies `CHAT_LUFASH_AUTH_SECRET` bearer token OR Firebase ID tokens (`RS256` verified via Google public certs against `FIREBASE_PROJECT_ID`).
-     - Mints short-lived OpenAI Realtime ephemeral secrets (`POST https://api.openai.com/v1/realtime/client_secrets`) and TTS previews (`POST https://api.openai.com/v1/audio/speech`).
-     - All 4 unit tests in `backend/voice-session-server/server.test.mjs` **pass** (`node --test`).
+   - **Android (`app/src/main/java/com/example/voice/live/`):** `VoiceRepository.kt`, `LiveVoiceManager.kt` (`io.getstream:stream-webrtc-android:1.3.10`), `RealtimeEventParser.kt`, `LiveVoiceViewModel.kt`, `AudioDeviceManager.kt`, `VoicePermissionManager.kt`, `LiveVoiceModels.kt`.
+   - **UI (`app/src/main/java/com/example/ui/screens/`):** `LiveVoiceScreen.kt`, `VoiceSettingsScreen.kt`.
+   - **Backend (`backend/voice-session-server/`):** Zero-dependency Node.js (`>=20`) HTTP server (`server.mjs`) exposing `GET /health`, `POST /voice/session`, and `POST /voice/preview`. Supports `CHAT_LUFASH_AUTH_SECRET` or Firebase ID token verification (`FIREBASE_PROJECT_ID`). Live unit tests pass **4/4**.
 
 ---
 
 ## 3. AI Request Execution Flow (Text & Multimodal Chat)
 
-```
+```text
 UI (ChatHomeScreen / GfChatScreen)
   └─> MainViewModel.sendMessage() / sendGfMessage()
         ├─> Persist new Conversation + User ChatMessage (Room or Firestore, if chatHistoryEnabled)
-        ├─> [Parallel] StreamingResponseManager.generateConversationTitle(prompt)
-        │     └─> FirebaseAIEngine.generateText(useUtilityModel=true, maxOutputTokens=48)
-        │           └─> Firebase.ai.generativeModel("gemini-3.5-flash-lite").generateContent(...)
         └─> StreamingResponseManager.executeStream(input, settings, activeTool, memoryEnabled, isGuest, gfProfile, gfAdultConfirmed)
-              ├─ 1. aiEngine.isNetworkAvailable()  [FAILS FAST if !NET_CAPABILITY_VALIDATED]
+              ├─ 1. aiEngine.isNetworkAvailable()  [requires NET_CAPABILITY_INTERNET && NET_CAPABILITY_VALIDATED]
               ├─ 2. sessionManager.checkAndConsumeQuota()  [CONSUMES quota BEFORE API call]
               ├─ 3. contextManager.prepareContext()
               │     ├─ Clean & window history (maxRecentMessages=24, maxHistoryChars=28_000, strict user→model alternation)
-              │     ├─ ReasoningPipeline.analyze() → intent, tone, complexity, strategy, thinkingLevel, maxOutputTokens
+              │     ├─ ReasoningPipeline.analyze() → intent, tone, complexity, thinkingLevel, maxOutputTokens
               │     ├─ NormalChatEngine / GFChatEngine.buildSystemInstruction()
               │     ├─ MemoryManager.getConversationSummary() + buildMemoryContextBlock()
               │     └─ ImageUnderstandingManager.prepareMediaPayload() [Bitmap<=1280px, PDF<=12MB, DOCX/text<=24k chars]
@@ -95,18 +90,21 @@ UI (ChatHomeScreen / GfChatScreen)
               └─ 5. FirebaseAIEngine.streamResponse(prepared)
                     ├─ Build full systemInstruction (base + reasoning directive + summary + memory)
                     ├─ Build chatHistory + current user Content (images + inlineData PDFs + text)
-                    ├─ Build candidates:
+                    ├─ Candidates:
                     │    [0] primary: context.modelName ("gemini-4-hydrogen"), sanitized thinkingLevel, timeout 60s (90s if MEDIUM/HIGH/media)
                     │    [1] fallback: "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, timeout 45s
                     ├─ For each candidate:
                     │    ├─ createModel() → Firebase.ai.generativeModel(...)
                     │    ├─ withTimeout(attempt.timeoutMs) { model.startChat(chatHistory).sendMessageStream(userContent).collect { ... } }
-                    │    ├─ On empty accumulated text → AiBrainException(EMPTY_RESPONSE)
-                    │    ├─ On TimeoutCancellationException before first token → failover to fallback
-                    │    └─ On Exception:
-                    │         ├─ If transient (429/503/504/QuotaExceeded/ServerException) & no tokens yet → failover
-                    │         └─ Else mapException(); if APP_CHECK_OR_AUTH → probeAppCheckTokenStatus() and throw diagnostic message
+                    │    ├─ Empty accumulated text → AiBrainException(EMPTY_RESPONSE)
+                    │    ├─ TimeoutCancellationException before first token → failover to fallback
+                    │    └─ Exception:
+                    │         ├─ Transient (429/503/504/QuotaExceeded/ServerException) & no tokens yet → failover
+                    │         └─ Else mapException(); if APP_CHECK_OR_AUTH → probeAppCheckTokenStatus() (30s cached) & throw diagnostic message
                     └─ emit AiStreamDelta → StreamEvent.Delta → StreamEvent.Completed / StreamEvent.Error
+        └─> On StreamEvent.Completed (Normal Chat, new conversation, history enabled):
+              └─ StreamingResponseManager.generateConversationTitle(prompt)
+                    └─ FirebaseAIEngine.generateText(useUtilityModel=true, maxOutputTokens=48)
 ```
 
 ---
@@ -115,101 +113,89 @@ UI (ChatHomeScreen / GfChatScreen)
 
 | Role | Model ID | Default `ThinkingLevel` | Sanitization Rule | Timeout | Max Output Tokens |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Primary Chat | `gemini-4-hydrogen` | `ThinkingLevel.LOW` (`MEDIUM` for EXPERT / DEEP_RESEARCH / MATH_AND_LOGIC) | `MINIMAL` forced to `LOW` (`gemini-4-hydrogen` & `gemini-3.8-flash` reject `MINIMAL` with HTTP 400) | `60s` (`90s` if `MEDIUM`/`HIGH` or media attached) | `4096` standard, `6144` complex, `8192` expert/code/research, `1536` concise |
-| Fallback / Utility Chat | `gemini-3.5-flash-lite` | `ThinkingLevel.MINIMAL` | Allowed `MINIMAL` | `45s` (fallback), `30s` (utility) | `48` (title gen), `384` (summary), or task budget on failover |
+| Primary Chat | `gemini-4-hydrogen` | `ThinkingLevel.LOW` (or override from `ReasoningPipeline`) | `MINIMAL` forced to `LOW` (`gemini-4-hydrogen` & `gemini-3.8-flash` reject `MINIMAL` with HTTP 400) | `60s` (`90s` if `MEDIUM`/`HIGH` or media attached) | `4096` standard, up to `8192` complex |
+| Fallback / Utility Chat | `gemini-3.5-flash-lite` | `ThinkingLevel.MINIMAL` | `MINIMAL` permitted | `45s` (fallback), `30s` (utility) | `48` (title gen), task budget on failover |
 | Expressive Cloud TTS | `gemini-3.1-flash-tts-preview` | Not set (audio modality) | `ResponseModality.AUDIO`, voice `"Kore"` | `25s` per chunk (max 2 attempts) | Default |
-| Live Voice Realtime (Backend) | `gpt-realtime` (default) | N/A | Configured via `OPENAI_REALTIME_MODEL` | `12s` connect / `20s` read | Server-controlled |
-| Live Voice Preview TTS (Backend) | `gpt-4o-mini-tts` (default) | N/A | Configured via `OPENAI_TTS_MODEL` | `12s` connect / `25s` read | Audio MP3 (max 4 MB) |
-| Live Voice Transcription | `gpt-4o-mini-transcribe` | N/A | Set in `server.mjs` and `RealtimeEventParser.kt` | Realtime WebRTC | N/A |
+| Live Voice Realtime (Backend) | `gpt-realtime` (default) | N/A | Via `OPENAI_REALTIME_MODEL` | Backend-controlled | Server-controlled |
+| Live Voice Preview TTS (Backend) | `gpt-4o-mini-tts` (default) | N/A | Via `OPENAI_TTS_MODEL` | Backend-controlled | Audio MP3 |
+| Live Voice Transcription | `gpt-4o-mini-transcribe` | N/A | In `server.mjs` / `RealtimeEventParser.kt` | Realtime WebRTC | N/A |
 
 ---
 
 ## 5. Authentication Flow
 
 1. **Google Sign-In (`app/src/main/java/com/example/auth/AuthHelper.kt`):**
-   - Uses Jetpack `CredentialManager` + `GetSignInWithGoogleOption` (explicit tap) and `GetGoogleIdOption` (auto sign-in helper, defined in `AuthHelper.kt` though `MainActivity.kt` calls `onGoogleSignInClicked` and `signOutFromGoogle`).
-   - Reads `R.string.default_web_client_id` (generated by `google-services` Gradle plugin from `app/google-services.json`'s `client_type: 3` OAuth client).
-   - Signs into Firebase Auth via `Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()`.
-   - **Mismatch detected:** `debug.keystore` SHA-1 (`ED:F5:59:8D:A0:EF:0F:D0:F7:C5:9C:23:B0:4E:EF:21:EB:EC:2B:85`) does **not** match `app/google-services.json` `certificate_hash` (`0daaf0717238b40daf51b28c5701b129934a836b`).
+   - Uses Jetpack `CredentialManager` with `GetSignInWithGoogleOption` (explicit button) and `GetGoogleIdOption` (silent auto sign-in helper).
+   - Reads `R.string.default_web_client_id` (lines 52 and 98), which **must** be generated by the `google-services` plugin from `app/google-services.json`.
+   - **Current failure:** Because `app/google-services.json` is missing from `app/`, `R.string.default_web_client_id` is **not generated**, breaking compilation.
 2. **Guest Mode (`UserSessionManager.kt` + `PreferencesManager.kt`):**
-   - Does **not** use `signInAnonymously()`. Creates a local DataStore ID (`guest_<16 hex>`), storing chats locally in `chat_lufash_guest.db` and GF chats in `chat_lufash_gf.db`.
-   - Note: Firebase AI Logic works for Guest users **only** if App Check attestation succeeds (it does not require Firebase Auth unless enforced).
-   - Note: Firestore access is strictly gated by `request.auth != null && request.auth.uid == userId` (`firestore.rules`).
-   - Note: OpenAI Live Voice backend returns HTTP `401` for Guest users if `FIREBASE_PROJECT_ID` is the only configured auth mechanism.
+   - Local-only DataStore session ID (`guest_<id>`); does **not** use `signInAnonymously()`.
+   - Guest chats stay in Room (`chat_lufash_guest.db`); GF Mode stays in `chat_lufash_gf.db`.
+   - Firestore rules strictly require `request.auth != null && request.auth.uid == userId`.
+   - Live Voice backend returns HTTP `401` for unauthenticated Guest users when only `FIREBASE_PROJECT_ID` verification is enabled.
 
 ---
 
 ## 6. App Check & Firebase Initialization Configuration
 
-- **Call site:** `MainActivity.onCreate()` line 40 calls `configureAppCheck(this, intent)` immediately after `super.onCreate(savedInstanceState)` and before `enableEdgeToEdge()`, `setContent`, and ViewModel creation.
-- **No `Application` subclass** exists (follows Firebase AI Logic contract so `intent` can carry `FIREBASE_APPCHECK_DEBUG_TOKEN`).
+- **Call sites:** `MainActivity.onCreate()` (line 41) and `MainActivity.onNewIntent()` (line 53) call `configureAppCheck(this, intent)`.
+- **No `Application` subclass** (intentionally omitted so `intent` can deliver `FIREBASE_APPCHECK_DEBUG_TOKEN`).
 - **Debug branch (`BuildConfig.DEBUG == true`):**
-  1. Ensures `FirebaseApp` is initialized (`FirebaseApp.initializeApp(appContext)` if `FirebaseApp.getApps(appContext).isEmpty()`).
-  2. Reads `intent?.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")`.
-  3. Writes it synchronously using `.commit()` to `SharedPreferences("com.google.firebase.appcheck.debug.store.<persistenceKey>")` under key `"com.google.firebase.appcheck.debug.DEBUG_SECRET"`.
-  4. Installs `DebugAppCheckProviderFactory.getInstance()` once (`AtomicBoolean`).
+  1. Ensures `FirebaseApp.initializeApp(appContext)` if no apps exist (returns early with error if `google-services.json` is missing / initialization returns `null`).
+  2. Reads `intent?.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")`, writes synchronously via `.commit()` to `com.google.firebase.appcheck.debug.store.<persistenceKey>`, and clears the cached probe result.
+  3. Installs `DebugAppCheckProviderFactory.getInstance()` once (`AtomicBoolean`).
 - **Release branch (`BuildConfig.DEBUG == false`):**
-  1. Dynamically looks up `recaptcha_site_key` string resource (present in `app/src/main/res/values/firebase_applet_config.xml`, redacted in ZIP).
+  1. Looks up `recaptcha_site_key` resource string from `app/src/main/res/values/firebase_applet_config.xml` (value redacted in ZIP).
   2. Installs `RecaptchaAppCheckProviderFactory.getInstance(siteKey)`.
-- **Play Integrity:** Commented out in `app/build.gradle.kts` (`// implementation(libs.firebase.appcheck.playintegrity)`).
-- **Diagnostic probe:** `probeAppCheckTokenStatus()` calls `FirebaseAppCheck.getInstance().getAppCheckToken(false).await()` and returns status without exposing the raw token.
+- **Diagnostic probe (`probeAppCheckTokenStatus()`):**
+  - Uses `Mutex` + `PROBE_CACHE_TTL_MS = 30_000L` to coalesce concurrent calls and avoid rate-limiting App Check. Never logs or returns the raw token.
 
 ---
 
-## 7. API Access & Environment / Gradle Configuration
+## 7. API Access & Gradle Configuration
 
 - **Firebase BoM:** `35.1.0`
-- **Active Firebase & AI Dependencies (`app/build.gradle.kts` + `gradle/libs.versions.toml`):**
-  - `firebase-ai`
-  - `firebase-firestore`
-  - `firebase-auth`
-  - `firebase-appcheck-recaptcha`
-  - `firebase-appcheck-debug`
+- **Key dependencies (`app/build.gradle.kts`, `gradle/libs.versions.toml`):**
+  - `firebase-ai`, `firebase-firestore`, `firebase-auth`
+  - `firebase-appcheck-recaptcha`, `firebase-appcheck-debug` (`firebase-appcheck-playintegrity` commented out)
   - `androidx-credentials` (`1.5.0`), `androidx-credentials-play-services` (`1.5.0`), `googleid` (`1.1.1`)
   - `stream-webrtc-android` (`1.3.10`)
-  - `androidx-room-runtime` / `ktx` / `compiler` (`2.7.0`, KSP `2.3.14`)
-  - `androidx-datastore-preferences` (`1.1.7`)
-- **Build Toolchain:** AGP `9.1.1`, Gradle `9.3.1`, Kotlin `2.4.21`, `compileSdk = 37`, `targetSdk = 37`, `minSdk = 24`, Compose BOM `2026.06.01`.
-- **Android Permissions (`AndroidManifest.xml`):** `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH_CONNECT`, `CAMERA`.
-- **`.env` status:** Not present in workspace root (`env_exists=False`). `.env.example` contains 9 empty keys (all server-side except `VOICE_BACKEND_URL`).
-- **`secrets` plugin (`app/build.gradle.kts`):** Ignores `FIREBASE_APPCHECK_DEBUG_TOKEN`, `VOICE_BACKEND_URL`, `ALLOWED_ORIGINS`, `CHAT_LUFASH_AUTH_SECRET`, `FIREBASE_PROJECT_ID`, `OPENAI_API_KEY`, `OPENAI_REALTIME_MODEL`, `OPENAI_TTS_MODEL`, `RATE_LIMIT_PER_MIN`, `SESSION_TTL_SECONDS`. `VOICE_BACKEND_URL` is exposed via explicit quoted `buildConfigField("String", "VOICE_BACKEND_URL", ...)`.
+  - `androidx-room-runtime` / `ktx` / `compiler` (`2.7.0`, KSP `2.3.14`), `androidx-datastore-preferences` (`1.1.7`)
+- **Toolchain:** AGP `9.1.1`, Gradle `9.3.1`, Kotlin `2.4.21`, `compileSdk = 37`, `targetSdk = 37`, `minSdk = 24`, Compose BOM `2026.06.01`.
+- **Google Services plugin setting (`gradle.properties` + `app/build.gradle.kts`):**
+  - `googleServices.missing.passthrough=true` and `MissingGoogleServicesStrategy.WARN` let `:app:processDebugGoogleServices` pass with a warning even when `app/google-services.json` is missing — which hides the root cause until `:app:compileDebugKotlin` fails on `R.string.default_web_client_id`.
+- **Secrets plugin (`app/build.gradle.kts`):** Ignores `FIREBASE_APPCHECK_DEBUG_TOKEN`, `VOICE_BACKEND_URL`, `ALLOWED_ORIGINS`, `CHAT_LUFASH_AUTH_SECRET`, `FIREBASE_PROJECT_ID`, `OPENAI_API_KEY`, `OPENAI_REALTIME_MODEL`, `OPENAI_TTS_MODEL`, `RATE_LIMIT_PER_MIN`, `SESSION_TTL_SECONDS`. Exposes `BuildConfig.VOICE_BACKEND_URL` explicitly via quoted `buildConfigField`.
+- **Permissions (`AndroidManifest.xml`):** `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH_CONNECT`, `CAMERA`.
 
 ---
 
-## 8. All Known AI Errors & Verified Diagnostics
+## 8. Verified Build, Test & Diagnostic Results
 
-### A. Build Error Observed & Resolved in Prior Turn
+### A. Live `compile_applet` Failure (Observed This Session)
 ```text
-> Task :app:compileDebugJavaWithJavac FAILED
-/app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java:12: error: illegal start of expression
-  public static final String ALLOWED_ORIGINS = ;
-                                               ^
-/app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java:13: error: illegal start of expression
-  public static final String CHAT_LUFASH_AUTH_SECRET = ;
-                                                       ^
-/app/build/generated/source/buildConfig/debug/com/example/BuildConfig.java:15: error: illegal start of expression
-  public static final String OPENAI_API_KEY = ;
-                                              ^
-3 errors
+> Task :app:compileDebugKotlin FAILED
+e: file:///app/src/main/java/com/example/auth/AuthHelper.kt:52:36 Unresolved reference 'default_web_client_id'.
+e: file:///app/src/main/java/com/example/auth/AuthHelper.kt:98:36 Unresolved reference 'default_web_client_id'.
+
+FAILURE: Build failed with an exception.
+* What went wrong:
+Execution failed for task ':app:compileDebugKotlin'.
 ```
-*Cause:* Secrets Gradle Plugin generated unquoted empty assignments for server-only `.env`/`.env.example` keys not listed in `ignoreList`.  
-*Status:* Fixed in previous turn by adding those keys to `secrets.ignoreList`; `compile_applet` now succeeds.
+*Root cause:* `app/google-services.json` is missing from `app/` in the current workspace, so the `google-services` Gradle plugin did not generate `R.string.default_web_client_id`.
 
-### B. Certificate Fingerprint Mismatch (Observed Live Check)
+### B. Current Debug Signing Keystore Fingerprints (Observed This Session via `keytool`)
 ```text
-debug.keystore (current container):
-  SHA1:   ED:F5:59:8D:A0:EF:0F:D0:F7:C5:9C:23:B0:4E:EF:21:EB:EC:2B:85
-  SHA256: 04:35:DA:A2:EF:55:1F:67:07:AA:6D:6A:2E:9C:4E:B4:63:F2:67:45:FF:D4:2D:C6:9C:B0:80:90:B6:FE:37:2F
-
-app/google-services.json (client[0].oauth_client[0].android_info.certificate_hash):
-  SHA1:   0daaf0717238b40daf51b28c5701b129934a836b
+Owner: CN=Android Debug, O=Android, C=US
+Valid from: Wed Dec 30 08:37:04 UTC 2026 until: Mon May 18 08:37:04 UTC 2054
+SHA1:   FF:C6:15:4C:3A:16:E9:69:44:A3:07:26:BF:3D:A6:47:C0:24:F4:C9
+SHA256: F3:C0:77:FC:DB:9D:46:2D:26:E4:36:06:8A:B5:71:04:F0:5D:CE:8E:94:BC:26:30:0B:85:F5:D6:02:42:4D:B4
 ```
 
-### C. Backend Voice Server Unit Test Result (Observed Live Check)
-`node --test backend/voice-session-server/server.test.mjs` → **4/4 passed** (389 ms).
+### C. Backend Voice Server Unit Tests (Observed This Session)
+`node --test backend/voice-session-server/server.test.mjs` → **4/4 passed** (540 ms).
 
-### D. Runtime Errors / Logcat Stack Traces
-**Not available in this environment.** There is no ADB / Android Emulator access from the agent container, so live runtime `FirebaseAIException` / HTTP 403 / App Check stack traces cannot be captured here.
+### D. Runtime Logs / Device Logcat Stack Traces
+**Not available in this environment.** No ADB / Android Emulator access exists in the build container, so runtime `FirebaseAIException`, HTTP 403, and App Check stack traces cannot be captured here.
 
 ### E. Error Types Mapped in Code (`AiErrorType`)
 `OFFLINE`, `MODEL_UNAVAILABLE`, `APP_CHECK_OR_AUTH`, `RATE_LIMITED`, `LOCAL_QUOTA_EXCEEDED`, `TIMEOUT`, `CONTEXT_TOO_LONG`, `UNSUPPORTED_FILE`, `EMPTY_RESPONSE`, `SERVER_ERROR`, `UNKNOWN`.
@@ -218,30 +204,31 @@ app/google-services.json (client[0].oauth_client[0].android_info.certificate_has
 
 ## 9. Missing or Unconfigured Components
 
-- `.env` file in project root — **Missing** (`VOICE_BACKEND_URL` is `""` at build time).
-- Deployed `backend/voice-session-server` HTTPS URL — **Not configured**.
-- Matching `app/google-services.json` / re-provisioned Firebase AI Logic & App Check registration for this container's `debug.keystore` SHA-1/SHA-256 — **Mismatch detected** (see Section 8B).
-- Custom `Application` subclass — **Not present** (intentionally omitted per App Check contract).
-- `ResponseStoppedException` / `finishReason` / `promptFeedback.blockReason` handling — **Missing** in `AIEngine.kt` and `GeminiExpressiveVoiceEngine.kt`.
-- Device Logcat / runtime crash stack traces — **Unavailable** (no ADB/emulator access in container).
-- `firebase-appcheck-playintegrity` — **Commented out** in `app/build.gradle.kts` (release uses `recaptcha`).
-- `proguard-rules.pro` Firebase/WebRTC rules — **Not configured** (currently `isMinifyEnabled = false`, so not yet breaking).
+- **`app/google-services.json` — MISSING on disk** (causes immediate build failure on `R.string.default_web_client_id` and prevents Firebase initialization). *Excluded from ZIP rather than fabricated.*
+- **`.env` file (persistent populated configuration) — Not configured** (`VOICE_BACKEND_URL` evaluates to `""` unless injected). *Excluded from ZIP for security.*
+- **Deployed `backend/voice-session-server` HTTPS URL — Not configured.**
+- **Firebase App Check debug token / matching SHA-1 & SHA-256 registration** for `com.aistudio.chatlufash.kqvmnr` against current `debug.keystore` (`FF:C6:15:...` / `F3:C0:77:...`) — **Needs verification/provisioning.**
+- **`ResponseStoppedException` / `finishReason` / `promptFeedback.blockReason` handling — Missing** in `AIEngine.kt` and `GeminiExpressiveVoiceEngine.kt`.
+- **Device Logcat / runtime crash stack traces — Unavailable** (no ADB/emulator in container).
+- **`firebase-appcheck-playintegrity` — Commented out** in `app/build.gradle.kts` (release uses `recaptcha`).
+- **`proguard-rules.pro` Firebase/WebRTC keep rules — Not configured** (currently `isMinifyEnabled = false`).
+- **Custom `Application` subclass — Intentionally absent** per App Check launch-intent contract.
 
 ---
 
-## 10. Recommended Diagnostic Next Steps for External Developer
+## 10. Recommended Next Steps for External Developer
 
-1. **Re-provision Firebase AI Logic & App Check** for `com.aistudio.chatlufash.kqvmnr` against the current `debug.keystore` SHA-1/SHA-256 (`ED:F5:59:...` / `04:35:DA:...`) and verify the device's App Check debug token is registered (or passed via `FIREBASE_APPCHECK_DEBUG_TOKEN` launch intent extra).
-2. **Capture Logcat filtered on:** `FirebaseAIEngine`, `StreamingResponseMgr`, `AppCheckInit`, `GeminiVoiceEngine`, `FirestoreError`, `Auth`, `LiveVoiceManager` when sending a message.
-3. **Inspect `finishReason` / `blockReason` and `ResponseStoppedException`** in `AIEngine.kt` to separate safety blocks from genuine empty responses.
-4. **Verify `NET_CAPABILITY_VALIDATED`** isn't falsely triggering `OFFLINE` on the test device/emulator.
-5. **Deploy `backend/voice-session-server`** if testing OpenAI Realtime Live Voice, set `VOICE_BACKEND_URL` in `.env` / Secrets, and rebuild.
+1. **Restore/provision `app/google-services.json`** for package `com.aistudio.chatlufash.kqvmnr` with the active debug keystore SHA-1 (`FF:C6:15:4C:3A:16:E9:69:44:A3:07:26:BF:3D:A6:47:C0:24:F4:C9`) and SHA-256 (`F3:C0:77:FC:DB:9D:46:2D:26:E4:36:06:8A:B5:71:04:F0:5D:CE:8E:94:BC:26:30:0B:85:F5:D6:02:42:4D:B4`), then rebuild (`./gradlew assembleDebug`).
+2. **Verify Firebase AI Logic & App Check** in Firebase Console (API enabled + debug token registered or passed via `FIREBASE_APPCHECK_DEBUG_TOKEN` intent extra).
+3. **Capture runtime Logcat** filtered on `FirebaseAIEngine`, `StreamingResponseMgr`, `AppCheckInit`, `GeminiVoiceEngine`, `FirestoreError`, `Auth`, `LiveVoiceManager`.
+4. **Add `ResponseStoppedException` / `finishReason` / `blockReason` inspection** in `AIEngine.kt`, and consider relaxing `NET_CAPABILITY_VALIDATED` and moving quota consumption until after validation/preflight succeeds.
+5. **Deploy `backend/voice-session-server`** and configure `VOICE_BACKEND_URL` if testing OpenAI Realtime Live Voice.
 
 ---
 
 ## 11. Complete List of Files Collected in `CHAT_LUFASH_AI_LOGIC_DIAGNOSTIC.zip`
 
-The archive preserves the exact relative folder structure from the repository root:
+The archive preserves exact relative paths from the project root (**59 entries total**: this report + 58 real workspace files):
 
 - `AI_LOGIC_DIAGNOSTIC_REPORT.md`
 - `.env.example` *(all values empty)*
@@ -255,13 +242,14 @@ The archive preserves the exact relative folder structure from the repository ro
 - `firestore.rules`
 - `app/build.gradle.kts`
 - `app/proguard-rules.pro`
-- `app/google-services.json` *(REDACTED: `api_key[].current_key`, `oauth_client[].client_id`)*
 - `app/src/main/AndroidManifest.xml`
 - `app/src/main/res/values/firebase_applet_config.xml` *(REDACTED: `recaptcha_site_key`)*
 - `app/src/main/res/values/strings.xml`
 - `app/src/main/res/xml/file_paths.xml`
 - `app/src/main/java/com/example/MainActivity.kt`
 - `app/src/main/java/com/example/ui/MainViewModel.kt`
+- `app/src/main/java/com/example/ui/screens/LiveVoiceScreen.kt`
+- `app/src/main/java/com/example/ui/screens/VoiceSettingsScreen.kt`
 - `app/src/main/java/com/example/ai/AIEngine.kt`
 - `app/src/main/java/com/example/ai/AiConfig.kt`
 - `app/src/main/java/com/example/ai/ContextManager.kt`
@@ -301,3 +289,9 @@ The archive preserves the exact relative folder structure from the repository ro
 - `backend/voice-session-server/package.json`
 - `backend/voice-session-server/server.mjs`
 - `backend/voice-session-server/server.test.mjs`
+
+**Intentionally omitted:**
+- `app/google-services.json` *(missing on disk in current workspace — listed as missing above)*
+- `.env` *(excluded for security; never archive secret env files)*
+- `debug.keystore`, `debug.keystore.base64` *(keystores strictly excluded)*
+- Build outputs, `.gradle`, caches, and large image/font/binary assets
